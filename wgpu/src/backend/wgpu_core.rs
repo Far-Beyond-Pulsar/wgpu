@@ -2076,9 +2076,17 @@ impl dispatch::BlasInterface for CoreBlas {
             }
         }
     }
+
+    fn request_rebuild(&self) {
+        self.wgpu_blas.request_rebuild();
+    }
 }
 
-impl dispatch::TlasInterface for CoreTlas {}
+impl dispatch::TlasInterface for CoreTlas {
+    fn request_rebuild(&self) {
+        self.wgpu_tlas.request_rebuild();
+    }
+}
 
 impl dispatch::QuerySetInterface for CoreQuerySet {
     fn destroy(&self) {
@@ -2456,6 +2464,7 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                 tlas: e.inner.as_core().wgpu_tlas.clone(),
                 instances,
                 lowest_unmodified: e.lowest_unmodified,
+                force_rebuild: false,
             }
         });
 

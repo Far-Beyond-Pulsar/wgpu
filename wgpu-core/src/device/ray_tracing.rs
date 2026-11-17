@@ -1,5 +1,8 @@
 use alloc::{string::ToString, sync::Arc, vec::Vec};
-use core::mem::{size_of, ManuallyDrop};
+use core::{
+    mem::{size_of, ManuallyDrop},
+    sync::atomic::AtomicBool,
+};
 
 use crate::device::stage_compiler::StageCompiler;
 #[cfg(feature = "trace")]
@@ -68,6 +71,14 @@ impl Device {
             .contains(wgt::AccelerationStructureFlags::ALLOW_RAY_HIT_VERTEX_RETURN)
         {
             self.require_features(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)?;
+        }
+
+        if blas_desc.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
+            && !blas_desc
+                .flags
+                .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE)
+        {
+            return Err(CreateBlasError::PreferUpdateWithoutAllowUpdate);
         }
 
         let size_info = match &sizes {
@@ -239,6 +250,8 @@ impl Device {
             handle,
             label: blas_desc.label.to_string(),
             built_index: RwLock::new(rank::BLAS_BUILT_INDEX, None),
+            last_build: Mutex::new(rank::BLAS_LAST_BUILD, None),
+            rebuild_requested: AtomicBool::new(false),
             tracking_data: TrackingData::new(self.tracker_indices.blas_s.clone()),
             compaction_buffer,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
@@ -296,6 +309,14 @@ impl Device {
             self.require_features(Features::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN)?;
         }
 
+        if desc.update_mode == wgt::AccelerationStructureUpdateMode::PreferUpdate
+            && !desc
+                .flags
+                .contains(wgt::AccelerationStructureFlags::ALLOW_UPDATE)
+        {
+            return Err(CreateTlasError::PreferUpdateWithoutAllowUpdate);
+        }
+
         let size_info = unsafe {
             self.raw().get_acceleration_structure_build_sizes(
                 &hal::GetAccelerationStructureBuildSizesDescriptor {
@@ -348,6 +369,8 @@ impl Device {
             flags: desc.flags,
             update_mode: desc.update_mode,
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
+            last_build_instance_count: Mutex::new(rank::TLAS_LAST_BUILD, None),
+            rebuild_requested: AtomicBool::new(false),
             dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
             label: desc.label.to_string(),
             max_instance_count: desc.max_instances,
