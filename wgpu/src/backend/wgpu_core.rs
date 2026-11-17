@@ -2080,11 +2080,19 @@ impl dispatch::BlasInterface for CoreBlas {
     fn request_rebuild(&self) {
         self.wgpu_blas.request_rebuild();
     }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_blas.sizes()
+    }
 }
 
 impl dispatch::TlasInterface for CoreTlas {
     fn request_rebuild(&self) {
         self.wgpu_tlas.request_rebuild();
+    }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_tlas.sizes()
     }
 }
 
