@@ -77,8 +77,25 @@ the build) and instance staging memory (to copy the instances to the GPU). The s
 the [`Blas`] and [`Tlas`] builds so in general it is advisable to try and integrate the builds together. Because
 building is slow, it should be done as few times as possible. For moving geometry (players, particles, etc.), use
 [`AccelerationStructureFlags::PREFER_FAST_BUILD`](wgt::AccelerationStructureFlags::PREFER_FAST_BUILD)
-to speed up builds. Updating (performing a partial rebuild) is currently unsupported, but may be implemented in the
-future. You should compact any geometry which will not change (e.g. static level geometry) once it has been built.
+to speed up builds. You should compact any geometry which will not change (e.g. static level geometry) once it has
+been built.
+
+#### Updating
+
+An acceleration structure created with
+[`AccelerationStructureUpdateMode::PreferUpdate`](wgt::AccelerationStructureUpdateMode::PreferUpdate) (and
+[`AccelerationStructureFlags::ALLOW_UPDATE`](wgt::AccelerationStructureFlags::ALLOW_UPDATE)) is updated in place
+instead of rebuilt whenever a build allows it. An
+update (or refit) keeps the tree of the last full build and only moves it to the new data, which is much cheaper than
+a build. A [`Blas`] build is an update when it keeps the inputs of the last build except the vertex data, the
+transform contents and the AABB data: the same geometries with the same size descriptors, the same index buffer and
+first index, and the same use of a transform buffer. A [`Tlas`] build is an update when it keeps the number of
+instances. Any other build of such a structure is a full build, as is the first one. The index values of an indexed
+[`Blas`] must not change between full builds; `wgpu` cannot check them.
+
+Trace performance drops as the data drifts from that of the last full build, so engines rebuild deforming geometry
+every few frames or when it has deformed a lot: [`Blas::request_rebuild`] and [`Tlas::request_rebuild`] make the next
+build a full one. A compacted [`Blas`] can be neither updated nor rebuilt.
 
 ### [`Blas`] compaction
 
