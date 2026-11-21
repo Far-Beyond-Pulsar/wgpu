@@ -2562,6 +2562,14 @@ impl dispatch::ComputePassInterface for CoreComputePass {
         self.pass.end_pipeline_statistics_query();
     }
 
+    fn begin_overlap(&mut self) {
+        self.pass.begin_overlap();
+    }
+
+    fn end_overlap(&mut self) {
+        self.pass.end_overlap();
+    }
+
     fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
         self.pass.dispatch_workgroups(x, y, z);
     }

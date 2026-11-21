@@ -11,7 +11,7 @@ use scopeguard::{guard, ScopeGuard};
 /// This machinery requires the following limits:
 ///
 /// - max_bind_groups: 2,
-/// - max_dynamic_storage_buffers_per_pipeline_layout: 1,
+/// - max_dynamic_storage_buffers_per_pipeline_layout: 2,
 /// - max_storage_buffers_per_shader_stage: 2,
 /// - max_storage_buffer_binding_size: 3 * min_storage_buffer_offset_alignment,
 /// - max_immediate_size: 4,
@@ -38,13 +38,28 @@ struct ValidationPipeline {
     pipeline: Box<dyn hal::DynComputePipeline>,
     dst_buffer: Box<dyn hal::DynBuffer>,
     dst_bind_group: Box<dyn hal::DynBindGroup>,
+    /// The distance between two slots of `dst_buffer` (HELIO PATCH: the
+    /// arguments of a compute pass's overlapping span, each validated into
+    /// a slot of its own).
+    dst_stride: u64,
 }
+
+/// HELIO PATCH: how many indirect dispatches of one overlapping span
+/// (`ComputePass::begin_overlap`) are validated together, each into a slot
+/// of the destination buffer. Slot 0 is the one a dispatch outside a span
+/// validates into; past the last slot, a span's dispatches are validated one
+/// by one, as outside a span.
+pub const SPAN_SLOTS: u32 = 256;
 
 pub struct Params<'a> {
     pub pipeline_layout: &'a dyn hal::DynPipelineLayout,
     pub pipeline: &'a dyn hal::DynComputePipeline,
     pub dst_buffer: &'a dyn hal::DynBuffer,
     pub dst_bind_group: &'a dyn hal::DynBindGroup,
+    /// The distance between two slots of `dst_buffer`: slot `k`'s arguments
+    /// are at `k * dst_stride`, the dynamic offset of `dst_bind_group` that
+    /// writes them.
+    pub dst_stride: u64,
     pub aligned_offset: u64,
     pub offset_remainder: u64,
 }
@@ -123,6 +138,8 @@ impl Dispatch {
             "dispatch",
             dispatch_shader,
             DST_BUFFER_SIZE,
+            SPAN_SLOTS,
+            limits,
         )?;
         let dispatch = guard(dispatch, |dispatch| dispatch.dispose(device));
 
@@ -170,6 +187,8 @@ impl Dispatch {
                     "trace rays",
                     trace_rays_shader,
                     SRC_BUFFER_SIZE,
+                    1,
+                    limits,
                 )?)
             } else {
                 None
@@ -270,6 +289,10 @@ impl ValidationPipeline {
         name: &str,
         src: String,
         dst_buffer_size: NonZeroU64,
+        // How many slots of `dst_buffer_size` bytes the destination buffer has. With more than
+        // one, the destination is bound with a dynamic offset.
+        dst_slots: u32,
+        limits: &wgt::Limits,
     ) -> Result<Self, CreateIndirectValidationPipelineError> {
         #[cfg(feature = "wgsl")]
         let module = naga::front::wgsl::parse_str(&src).map_err(|inner| {
@@ -332,7 +355,7 @@ impl ValidationPipeline {
                 visibility: wgt::ShaderStages::COMPUTE,
                 ty: wgt::BindingType::Buffer {
                     ty: wgt::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: dst_slots > 1,
                     min_binding_size: Some(dst_buffer_size),
                 },
                 count: None,
@@ -387,9 +410,13 @@ impl ValidationPipeline {
 
         let dst_buffer_label =
             format!("(wgpu internal) Indirect {name} validation destination buffer");
+        // The slots are a storage offset alignment apart.
+        let dst_stride = dst_buffer_size
+            .get()
+            .next_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment));
         let dst_buffer_desc = hal::BufferDescriptor {
             label: hal_label(Some(dst_buffer_label.as_str()), instance_flags),
-            size: dst_buffer_size.get(),
+            size: dst_stride * u64::from(dst_slots - 1) + dst_buffer_size.get(),
             usage: wgt::BufferUses::INDIRECT | wgt::BufferUses::STORAGE_READ_WRITE,
             memory_flags: hal::MemoryFlags::empty(),
         };
@@ -435,6 +462,7 @@ impl ValidationPipeline {
             pipeline: ScopeGuard::into_inner(pipeline),
             dst_buffer: ScopeGuard::into_inner(dst_buffer),
             dst_bind_group,
+            dst_stride,
         })
     }
 
@@ -466,6 +494,7 @@ impl ValidationPipeline {
             pipeline: self.pipeline.as_ref(),
             dst_buffer: self.dst_buffer.as_ref(),
             dst_bind_group: self.dst_bind_group.as_ref(),
+            dst_stride: self.dst_stride,
             aligned_offset,
             offset_remainder,
         }
@@ -479,6 +508,7 @@ impl ValidationPipeline {
             pipeline,
             dst_buffer,
             dst_bind_group,
+            dst_stride: _,
         } = self;
 
         unsafe {
