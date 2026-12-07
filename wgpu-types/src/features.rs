@@ -1106,6 +1106,7 @@ bitflags_array! {
         ///
         /// Supported platforms:
         /// - Vulkan
+        /// - DX12 (`[earlydepthstencil]`, `SV_DepthGreaterEqual` / `SV_DepthLessEqual`)
         /// - GLES 3.1+
         ///
         /// This is a native only feature.

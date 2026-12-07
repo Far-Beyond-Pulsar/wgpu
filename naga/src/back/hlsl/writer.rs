@@ -160,6 +160,7 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
             options,
             pipeline_options,
             entry_point_io: crate::FastHashMap::default(),
+            conservative_depth: None,
             named_expressions: crate::NamedExpressions::default(),
             wrapped: super::Wrapped::default(),
             written_committed_intersection: false,
@@ -402,13 +403,27 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                     }
                 });
 
-                self.write_struct(
+                // A fragment output struct carries its entry points'
+                // conservative depth when they all declare the same one.
+                let mut depths = get_entry_points(module, self.pipeline_options.entry_point.as_ref())
+                    .map_err(|(stage, name)| Error::EntryPointNotFound(stage, name))?
+                    .map(|index| &module.entry_points[index])
+                    .filter(|ep| {
+                        ep.stage == ShaderStage::Fragment
+                            && ep.function.result.as_ref().is_some_and(|r| r.ty == handle)
+                    })
+                    .map(conservative_depth);
+                let first = depths.next().flatten();
+                self.conservative_depth = if depths.all(|d| d == first) { first } else { None };
+                let written = self.write_struct(
                     module,
                     handle,
                     members,
                     span,
                     ep_result.map(|r| (r.0, Io::Output)),
-                )?;
+                );
+                self.conservative_depth = None;
+                written?;
                 writeln!(self.out)?;
             }
         }
@@ -449,8 +464,10 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
         for index in ep_range.clone() {
             let ep = &module.entry_points[index];
             let ep_name = self.names[&NameKey::EntryPoint(index as u16)].clone();
-            let ep_io = self.write_ep_interface(module, ep, &ep_name, fragment_entry_point)?;
-            self.entry_point_io.insert(index, ep_io);
+            self.conservative_depth = conservative_depth(ep);
+            let ep_io = self.write_ep_interface(module, ep, &ep_name, fragment_entry_point);
+            self.conservative_depth = None;
+            self.entry_point_io.insert(index, ep_io?);
         }
 
         // Write all regular functions
@@ -561,8 +578,17 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                 writeln!(attribute_string, "[outputtopology(\"{topology_str}\")]")?;
             }
 
+            if ep.stage == ShaderStage::Fragment
+                && ep.early_depth_test == Some(crate::EarlyDepthTest::Force)
+            {
+                writeln!(attribute_string, "[earlydepthstencil]")?;
+            }
+
             let name = self.names[&NameKey::EntryPoint(index as u16)].clone();
-            self.write_function(module, &name, &ep.function, &ctx, info, attribute_string)?;
+            self.conservative_depth = conservative_depth(ep);
+            let written = self.write_function(module, &name, &ep.function, &ctx, info, attribute_string);
+            self.conservative_depth = None;
+            written?;
 
             if index < module.entry_points.len() - 1 {
                 writeln!(self.out)?;
@@ -578,8 +604,18 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
 
     fn write_modifier(&mut self, binding: &crate::Binding) -> BackendResult {
         match *binding {
-            crate::Binding::BuiltIn(crate::BuiltIn::Position { invariant: true }) => {
-                write!(self.out, "precise ")?;
+            crate::Binding::BuiltIn(crate::BuiltIn::Position { invariant }) => {
+                if invariant {
+                    write!(self.out, "precise ")?;
+                }
+                // A fragment entry point that writes conservative depth
+                // (`SV_DepthGreaterEqual` / `SV_DepthLessEqual`) reads its
+                // position centroid: D3D requires a linear_noperspective
+                // centroid (or sample) position with those outputs. Without
+                // multisampling the centroid is the pixel centre.
+                if self.conservative_depth.is_some() {
+                    write!(self.out, "centroid ")?;
+                }
             }
             crate::Binding::BuiltIn(crate::BuiltIn::Barycentric { perspective: false }) => {
                 write!(self.out, "noperspective ")?;
@@ -624,7 +660,18 @@ impl<'a, W: fmt::Write> super::Writer<'a, W> {
                         ShaderModel::V6_1,
                     ));
                 }
-                if let Some(builtin_str) = builtin.to_hlsl_str()? {
+                let conservative = match (builtin, self.conservative_depth) {
+                    (crate::BuiltIn::FragDepth, Some(crate::ConservativeDepth::GreaterEqual)) => {
+                        Some("SV_DepthGreaterEqual")
+                    }
+                    (crate::BuiltIn::FragDepth, Some(crate::ConservativeDepth::LessEqual)) => {
+                        Some("SV_DepthLessEqual")
+                    }
+                    _ => None,
+                };
+                if let Some(semantic) = conservative {
+                    write!(self.out, " : {semantic}")?;
+                } else if let Some(builtin_str) = builtin.to_hlsl_str()? {
                     write!(self.out, " : {builtin_str}")?;
                 }
                 false
@@ -5103,4 +5150,16 @@ fn get_inner_matrix_of_global_uniform(
         };
     }
     None
+}
+
+/// The conservative depth a fragment entry point declares
+/// (`@early_depth_test(greater_equal | less_equal)`), which its `FragDepth`
+/// output's semantic carries.
+fn conservative_depth(ep: &crate::EntryPoint) -> Option<crate::ConservativeDepth> {
+    match ep.early_depth_test {
+        Some(crate::EarlyDepthTest::Allow { conservative }) if ep.stage == ShaderStage::Fragment => {
+            Some(conservative)
+        }
+        _ => None,
+    }
 }

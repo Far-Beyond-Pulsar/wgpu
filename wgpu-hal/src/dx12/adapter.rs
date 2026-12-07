@@ -496,6 +496,10 @@ impl super::Adapter {
             features |= wgt::Features::VERTEX_WRITABLE_STORAGE;
         }
 
+        // `[earlydepthstencil]` and `SV_DepthGreaterEqual` / `SV_DepthLessEqual`
+        // (naga's HLSL writer): shader model 5.0, which every D3D12 device has.
+        features |= wgt::Features::SHADER_EARLY_DEPTH_TEST;
+
         features.set(
             wgt::Features::CONSERVATIVE_RASTERIZATION,
             options.ConservativeRasterizationTier

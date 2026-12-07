@@ -753,6 +753,10 @@ pub struct Writer<'a, W> {
     pipeline_options: &'a PipelineOptions,
     /// Information about entry point arguments and result types.
     entry_point_io: crate::FastHashMap<usize, writer::EntryPointInterface>,
+    /// The conservative depth of the fragment entry point whose interface is
+    /// being written: its `FragDepth` output is `SV_DepthGreaterEqual` or
+    /// `SV_DepthLessEqual` instead of `SV_Depth`.
+    conservative_depth: Option<crate::ConservativeDepth>,
     /// Set of expressions that have associated temporary variables
     named_expressions: crate::NamedExpressions,
     wrapped: Wrapped,
@@ -798,7 +802,7 @@ pub fn supported_capabilities() -> crate::valid::Capabilities {
         // No CULL_DISTANCE
         | Caps::STORAGE_TEXTURE_16BIT_NORM_FORMATS
         | Caps::MULTIVIEW
-        // No EARLY_DEPTH_TEST
+        | Caps::EARLY_DEPTH_TEST
         | Caps::MULTISAMPLED_SHADING
         | Caps::RAY_QUERY
         | Caps::DUAL_SOURCE_BLENDING
