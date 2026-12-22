@@ -2225,6 +2225,21 @@ impl Queue {
             )
         };
 
+        // HELIO PATCH: the copy writes the compacted BLAS, and a TLAS build or
+        // a ray query later in the same submission reads it (`pending_writes`
+        // is submitted with the frame's command buffers, with no barrier
+        // between them). The backend orders submissions, not the commands
+        // within one.
+        unsafe {
+            cmd_buf_raw.place_acceleration_structure_barrier(hal::AccelerationStructureBarrier {
+                usage: hal::StateTransition {
+                    from: hal::AccelerationStructureUses::COPY_DST,
+                    to: hal::AccelerationStructureUses::BUILD_INPUT
+                        | hal::AccelerationStructureUses::SHADER_INPUT,
+                },
+            });
+        }
+
         let handle = unsafe {
             device
                 .raw()
