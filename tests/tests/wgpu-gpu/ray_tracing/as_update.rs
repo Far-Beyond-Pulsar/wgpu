@@ -17,7 +17,7 @@ use crate::ray_tracing::acceleration_structure_limits;
 use wgpu::util::{BufferInitDescriptor, DeviceExt};
 use wgpu::*;
 use wgpu_test::{
-    fail, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+    apply, fail, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
 
 pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
@@ -110,7 +110,7 @@ impl UpdateScene {
             flags: flags(tlas_mode),
             update_mode: tlas_mode,
         });
-        tlas[0] = Some(TlasInstance::new(&blas, IDENTITY, 0, 0xFF));
+        tlas[0] = Some(TlasInstance::from_blas_transformed(&blas, IDENTITY));
 
         let shader = ctx
             .device
@@ -252,7 +252,7 @@ fn update_test_parameters() -> TestParameters {
         .features(Features::EXPERIMENTAL_RAY_QUERY)
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static BLAS_UPDATE: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(blas_update);
@@ -285,7 +285,7 @@ fn blas_update(ctx: TestingContext) {
     );
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static TLAS_UPDATE: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(tlas_update);
@@ -311,7 +311,10 @@ fn tlas_update(ctx: TestingContext) {
     // That build was an update: one encoded now and submitted after a build with another
     // instance count has lost its source, and submission rejects it.
     let update = scene.encode_tlas_build(&ctx);
-    scene.tlas[1] = Some(TlasInstance::new(&scene.blas, translation(20.0), 0, 0xFF));
+    scene.tlas[1] = Some(TlasInstance::from_blas_transformed(
+        &scene.blas,
+        translation(20.0),
+    ));
     ctx.queue.submit([scene.encode_tlas_build(&ctx)]);
     fail(
         &ctx.device,
@@ -325,7 +328,7 @@ fn tlas_update(ctx: TestingContext) {
     assert_eq!(scene.trace(&ctx), HIT_B);
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static BLAS_INCOMPATIBLE_BUILD: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(blas_incompatible_build);
@@ -351,7 +354,7 @@ fn blas_incompatible_build(ctx: TestingContext) {
     assert_eq!(scene.trace(&ctx), HIT_B);
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static BLAS_REQUESTED_REBUILD: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(blas_requested_rebuild);
@@ -387,7 +390,7 @@ fn blas_requested_rebuild(ctx: TestingContext) {
     );
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static PREFER_UPDATE_WITHOUT_ALLOW_UPDATE: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters().enable_noop())
     .run_sync(prefer_update_without_allow_update);
@@ -424,7 +427,7 @@ fn prefer_update_without_allow_update(ctx: TestingContext) {
     );
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static COMPACT_WHILE_SUBMITTING: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(compact_while_submitting);
@@ -514,7 +517,7 @@ fn compact_while_submitting(ctx: TestingContext) {
     ctx.device.poll(PollType::wait_indefinitely()).unwrap();
 }
 
-#[gpu_test]
+#[apply(gpu_test!)]
 static SIZES: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(update_test_parameters())
     .run_sync(sizes);
@@ -582,7 +585,7 @@ fn sizes(ctx: TestingContext) {
     assert_eq!(blas.sizes(), built);
 
     // The compacted BLAS traces.
-    scene.tlas[0] = Some(TlasInstance::new(&compacted, IDENTITY, 0, 0xFF));
+    scene.tlas[0] = Some(TlasInstance::from_blas_transformed(&compacted, IDENTITY));
     ctx.queue.submit([scene.encode_tlas_build(&ctx)]);
     assert_eq!(scene.trace(&ctx), HIT_A);
 }

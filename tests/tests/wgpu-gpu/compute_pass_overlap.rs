@@ -2,7 +2,7 @@
 //! (`ComputePass::begin_overlap` / `end_overlap`).
 
 use wgpu_test::{
-    gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+    apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
 };
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
@@ -43,7 +43,7 @@ fn workgroups(k: u32) -> u32 {
 /// (each validated into its own slot: one refused, the ones past the slots
 /// validated one by one), and the dispatch after the span reads every write
 /// of it, through a buffer that stays read-write the whole pass.
-#[gpu_test]
+#[apply(gpu_test!)]
 static OVERLAP_SPAN: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(parameters())
     .run_async(|ctx| async move {
@@ -110,7 +110,7 @@ static OVERLAP_SPAN: GpuTestConfiguration = GpuTestConfiguration::new()
     });
 
 /// Spans do not nest, and a span is ended only once.
-#[gpu_test]
+#[apply(gpu_test!)]
 static OVERLAP_SPAN_ERRORS: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(parameters().enable_noop())
     .run_async(|ctx| async move {
