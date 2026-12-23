@@ -37,6 +37,12 @@ static_assertions::assert_impl_all!(AccelerationStructureGeometryFlags: Send, Sy
 pub type AccelerationStructureUpdateMode = wgt::AccelerationStructureUpdateMode;
 static_assertions::assert_impl_all!(AccelerationStructureUpdateMode: Send, Sync);
 
+/// The device memory an acceleration structure takes ([`Blas::sizes`], [`Tlas::sizes`]).
+///
+/// [`Tlas::sizes`]: crate::Tlas::sizes
+pub type AccelerationStructureSizes = wgt::AccelerationStructureSizes;
+static_assertions::assert_impl_all!(AccelerationStructureSizes: Send, Sync);
+
 /// Descriptor to create bottom level acceleration structures.
 pub type CreateBlasDescriptor<'a> = wgt::CreateBlasDescriptor<Label<'a>>;
 static_assertions::assert_impl_all!(CreateBlasDescriptor<'_>: Send, Sync);
@@ -387,5 +393,31 @@ impl Blas {
     /// this is `false`.
     pub fn ready_for_compaction(&self) -> bool {
         self.inner.ready_for_compaction()
+    }
+
+    /// Makes the next build of this BLAS a full build, even if it could be an update.
+    ///
+    /// A BLAS created with [`AccelerationStructureUpdateMode::PreferUpdate`] is updated (refit)
+    /// whenever a build keeps the inputs of its last build. An update only moves the existing
+    /// tree to the new vertex positions, so trace performance drops as the geometry deforms
+    /// away from the pose it was last fully built in. Call this every few frames, or when the
+    /// deformation is large, to build the tree again.
+    ///
+    /// The request is taken by the next [`CommandEncoder::build_acceleration_structures`] call
+    /// that includes this BLAS. It has no effect on a BLAS created with
+    /// [`AccelerationStructureUpdateMode::Build`], which is always fully built.
+    ///
+    /// [`CommandEncoder::build_acceleration_structures`]: crate::CommandEncoder::build_acceleration_structures
+    pub fn request_rebuild(&self) {
+        self.inner.request_rebuild();
+    }
+
+    /// The device memory this BLAS takes: its structure (the compacted size, for a BLAS
+    /// returned by [`Queue::compact_blas`]) and the scratch memory a build or an update of it
+    /// needs while it runs.
+    ///
+    /// [`Queue::compact_blas`]: crate::Queue::compact_blas
+    pub fn sizes(&self) -> AccelerationStructureSizes {
+        self.inner.sizes()
     }
 }

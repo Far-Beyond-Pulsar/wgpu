@@ -362,6 +362,7 @@ impl IntoTrace for crate::ray_tracing::OwnedBlasBuildEntry<ArcReferences> {
         crate::ray_tracing::OwnedBlasBuildEntry {
             blas: self.blas.into_trace(),
             geometries: self.geometries.into_trace(),
+            force_rebuild: self.force_rebuild,
         }
     }
 }
@@ -423,6 +424,7 @@ impl IntoTrace for crate::ray_tracing::OwnedTlasPackage<ArcReferences> {
                 .map(|opt| opt.map(|inst| inst.into_trace()))
                 .collect(),
             lowest_unmodified: self.lowest_unmodified,
+            force_rebuild: self.force_rebuild,
         }
     }
 }
@@ -498,6 +500,8 @@ impl IntoTrace for ArcComputeCommand {
                 query_index,
             },
             C::EndPipelineStatisticsQuery => C::EndPipelineStatisticsQuery,
+            C::BeginOverlap => C::BeginOverlap,
+            C::EndOverlap => C::EndOverlap,
             C::TransitionResources {
                 buffer_transitions,
                 texture_transitions,

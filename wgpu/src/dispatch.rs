@@ -347,8 +347,13 @@ pub trait ExternalTextureInterface: CommonTraits {
 pub trait BlasInterface: CommonTraits {
     fn prepare_compact_async(&self, callback: BlasCompactCallback);
     fn ready_for_compaction(&self) -> bool;
+    fn request_rebuild(&self);
+    fn sizes(&self) -> wgt::AccelerationStructureSizes;
 }
-pub trait TlasInterface: CommonTraits {}
+pub trait TlasInterface: CommonTraits {
+    fn request_rebuild(&self);
+    fn sizes(&self) -> wgt::AccelerationStructureSizes;
+}
 pub trait QuerySetInterface: CommonTraits {
     fn destroy(&self);
 
@@ -466,6 +471,12 @@ pub trait ComputePassInterface: CommonTraits + Drop {
     fn write_timestamp(&mut self, query_set: &DispatchQuerySet, query_index: u32);
     fn begin_pipeline_statistics_query(&mut self, query_set: &DispatchQuerySet, query_index: u32);
     fn end_pipeline_statistics_query(&mut self);
+
+    /// HELIO PATCH: `ComputePass::begin_overlap`. A backend that cannot run
+    /// dispatches without barriers between them ignores it (always correct).
+    fn begin_overlap(&mut self) {}
+    /// HELIO PATCH: `ComputePass::end_overlap`.
+    fn end_overlap(&mut self) {}
 
     fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32);
     fn dispatch_workgroups_indirect(

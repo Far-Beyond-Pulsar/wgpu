@@ -2076,9 +2076,25 @@ impl dispatch::BlasInterface for CoreBlas {
             }
         }
     }
+
+    fn request_rebuild(&self) {
+        self.wgpu_blas.request_rebuild();
+    }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_blas.sizes()
+    }
 }
 
-impl dispatch::TlasInterface for CoreTlas {}
+impl dispatch::TlasInterface for CoreTlas {
+    fn request_rebuild(&self) {
+        self.wgpu_tlas.request_rebuild();
+    }
+
+    fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        self.wgpu_tlas.sizes()
+    }
+}
 
 impl dispatch::QuerySetInterface for CoreQuerySet {
     fn destroy(&self) {
@@ -2456,6 +2472,7 @@ impl dispatch::CommandEncoderInterface for CoreCommandEncoder {
                 tlas: e.inner.as_core().wgpu_tlas.clone(),
                 instances,
                 lowest_unmodified: e.lowest_unmodified,
+                force_rebuild: false,
             }
         });
 
@@ -2543,6 +2560,14 @@ impl dispatch::ComputePassInterface for CoreComputePass {
 
     fn end_pipeline_statistics_query(&mut self) {
         self.pass.end_pipeline_statistics_query();
+    }
+
+    fn begin_overlap(&mut self) {
+        self.pass.begin_overlap();
+    }
+
+    fn end_overlap(&mut self) {
+        self.pass.end_overlap();
     }
 
     fn dispatch_workgroups(&mut self, x: u32, y: u32, z: u32) {
