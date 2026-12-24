@@ -917,9 +917,9 @@ features! {
         ///
         /// Supported platforms:
         /// - Vulkan
+        /// - DX12 (with DXC)
         ///
         /// Unimplemented Platforms:
-        /// - DX12
         /// - Metal
         #[name("wgpu-pipeline-cache")]
         const PIPELINE_CACHE = 1 << 41;
