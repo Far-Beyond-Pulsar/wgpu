@@ -4,7 +4,9 @@ use core::ops::Deref;
 use core::{error, fmt, future::Future, marker::PhantomData};
 use hashbrown::HashSet;
 
-use crate::api::blas::{Blas, BlasGeometrySizeDescriptors, CreateBlasDescriptor};
+use crate::api::blas::{
+    Blas, BlasGeometrySizeDescriptors, BlasTriangleOpacity, CreateBlasDescriptor,
+};
 use crate::api::ray_tracing_pipeline::{RayTracingPipeline, RayTracingPipelineDescriptor};
 use crate::api::tlas::{CreateTlasDescriptor, Tlas};
 use crate::util::Mutex;
@@ -946,7 +948,42 @@ impl Device {
         desc: &CreateBlasDescriptor<'_>,
         sizes: BlasGeometrySizeDescriptors,
     ) -> Blas {
-        let (handle, blas) = self.inner.create_blas(desc, sizes);
+        self.create_blas_with_opacity(desc, sizes, &[])
+    }
+
+    /// Create a bottom level acceleration structure whose triangles have opacity micromaps, so
+    /// that rays stop or go through their opaque and transparent parts without returning a
+    /// candidate to the shader.
+    /// - `opacity`: Empty, or one for each geometry in `sizes`.
+    ///
+    /// The acceleration structure is built and compacted like one from [`Self::create_blas`], and
+    /// every build builds the micromaps too. A build must have as many triangles in a geometry
+    /// with opacity as `sizes` has.
+    ///
+    /// # Validation
+    /// If any of the following is not satisfied a validation error is generated, besides what
+    /// [`Self::create_blas`] requires. If any `opacity` is [`Some`]:
+    ///
+    /// - The device ***must*** have [`Features::EXPERIMENTAL_OPACITY_MICROMAP`] enabled.
+    /// - `sizes` ***must*** be [`BlasGeometrySizeDescriptors::Triangles`] with as many
+    ///   descriptors as `opacity`.
+    /// - `desc.flags` ***must not*** have [`AccelerationStructureFlags::ALLOW_UPDATE`].
+    /// - `indices` ***must*** have one index for each triangle of the geometry, and each
+    ///   ***must*** be less than `micromaps.len()` or one of the `ALL_*` values.
+    /// - The states of every entry of `micromaps` ***must*** be inside `data`, and its
+    ///   subdivision level ***must*** be at most [`MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL`].
+    ///
+    /// [`Features::EXPERIMENTAL_OPACITY_MICROMAP`]: wgt::Features::EXPERIMENTAL_OPACITY_MICROMAP
+    /// [`AccelerationStructureFlags::ALLOW_UPDATE`]: wgt::AccelerationStructureFlags::ALLOW_UPDATE
+    /// [`MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL`]: wgt::MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL
+    #[must_use]
+    pub fn create_blas_with_opacity(
+        &self,
+        desc: &CreateBlasDescriptor<'_>,
+        sizes: BlasGeometrySizeDescriptors,
+        opacity: &[Option<BlasTriangleOpacity<'_>>],
+    ) -> Blas {
+        let (handle, blas) = self.inner.create_blas(desc, sizes, opacity);
 
         Blas {
             inner: blas,

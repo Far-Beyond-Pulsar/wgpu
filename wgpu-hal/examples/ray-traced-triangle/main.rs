@@ -508,6 +508,7 @@ impl<A: hal::Api> Example<A> {
             device.get_acceleration_structure_build_sizes(
                 &hal::GetAccelerationStructureBuildSizesDescriptor {
                     entries: &blas_entries,
+                    opacity: &[],
                     flags: hal::AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
                 },
             )
@@ -603,6 +604,7 @@ impl<A: hal::Api> Example<A> {
             device.get_acceleration_structure_build_sizes(
                 &hal::GetAccelerationStructureBuildSizesDescriptor {
                     entries: &tlas_entries,
+                    opacity: &[],
                     flags: tlas_flags,
                 },
             )
@@ -768,6 +770,7 @@ impl<A: hal::Api> Example<A> {
             cmd_encoder.build_acceleration_structures(
                 1,
                 [hal::BuildAccelerationStructureDescriptor {
+                    opacity: &[],
                     mode: hal::AccelerationStructureBuildMode::Build,
                     flags: hal::AccelerationStructureBuildFlags::PREFER_FAST_TRACE,
                     destination_acceleration_structure: &blas,
@@ -797,6 +800,7 @@ impl<A: hal::Api> Example<A> {
             cmd_encoder.build_acceleration_structures(
                 1,
                 [hal::BuildAccelerationStructureDescriptor {
+                    opacity: &[],
                     mode: hal::AccelerationStructureBuildMode::Build,
                     flags: tlas_flags,
                     destination_acceleration_structure: &tlas,
@@ -942,6 +946,7 @@ impl<A: hal::Api> Example<A> {
             ctx.encoder.build_acceleration_structures(
                 1,
                 [hal::BuildAccelerationStructureDescriptor {
+                    opacity: &[],
                     mode: hal::AccelerationStructureBuildMode::Update,
                     flags: tlas_flags,
                     destination_acceleration_structure: &self.tlas,

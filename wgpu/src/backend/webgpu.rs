@@ -2708,6 +2708,7 @@ impl dispatch::DeviceInterface for WebDevice {
         &self,
         _desc: &crate::CreateBlasDescriptor<'_>,
         _sizes: crate::BlasGeometrySizeDescriptors,
+        _opacity: &[Option<crate::BlasTriangleOpacity<'_>>],
     ) -> (Option<u64>, dispatch::DispatchBlas) {
         unimplemented!("Raytracing not implemented for web");
     }

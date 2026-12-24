@@ -823,7 +823,25 @@ features! {
         #[name("wgpu-shader-i16", "shader-i16")]
         const SHADER_I16 = 1 << 34;
 
-        // Bit 35 is available.
+        /// ***THIS IS EXPERIMENTAL:*** Features enabled by this may have
+        /// major bugs in them and are expected to be subject to breaking changes, suggestions
+        /// for the API exposed by this should be posted on [the ray-tracing issue](https://github.com/gfx-rs/wgpu/issues/6762)
+        ///
+        /// Allows creating a BLAS with opacity micromaps ([`BlasTriangleOpacity`]), which tell
+        /// the hardware which parts of a triangle are opaque or transparent, so that rays stop
+        /// or go through there without returning a candidate to the shader.
+        ///
+        /// Requires [`Features::EXPERIMENTAL_RAY_QUERY`] or
+        /// [`Features::EXPERIMENTAL_RAY_TRACING_PIPELINES`].
+        ///
+        /// Supported platforms:
+        /// - Vulkan (with [VK_EXT_opacity_micromap](https://registry.khronos.org/vulkan/specs/latest/man/html/VK_EXT_opacity_micromap.html))
+        ///
+        /// This is a native only feature.
+        ///
+        /// [`BlasTriangleOpacity`]: super::BlasTriangleOpacity
+        #[name("wgpu-opacity-micromap")]
+        const EXPERIMENTAL_OPACITY_MICROMAP = 1 << 35;
 
         /// Allows shaders to use the `early_depth_test` attribute.
         ///
@@ -1640,6 +1658,7 @@ impl Features {
                     | FeaturesWGPU::EXPERIMENTAL_MESH_SHADER_POINTS.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_QUERY.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_HIT_VERTEX_RETURN.bits()
+                    | FeaturesWGPU::EXPERIMENTAL_OPACITY_MICROMAP.bits()
                     | FeaturesWGPU::EXPERIMENTAL_COOPERATIVE_MATRIX.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_PIPELINES.bits()
                     | FeaturesWGPU::EXPERIMENTAL_RAY_TRACING_INVOCATION_REORDER.bits()

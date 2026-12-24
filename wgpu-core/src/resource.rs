@@ -34,6 +34,7 @@ use crate::{
     hal_label,
     init_tracker::{BufferInitTracker, TextureInitTracker},
     lock::{rank, Mutex, MutexGuard, RwLock},
+    opacity_micromap::{BlasOpacity, OpacityMicromap},
     ray_tracing::{BlasBuildShape, BlasCompactReadyPendingClosure, BlasPrepareCompactError},
     resource_log,
     snatch::{SnatchGuard, Snatchable},
@@ -3637,6 +3638,10 @@ pub struct Blas {
     pub(crate) tracking_data: TrackingData,
     pub(crate) compaction_buffer: Option<ManuallyDrop<Box<dyn hal::DynBuffer>>>,
     pub(crate) compacted_state: Mutex<BlasCompactState>,
+    /// What a build needs, so a compacted copy has none.
+    pub(crate) opacity: Option<BlasOpacity>,
+    /// The micromaps that `raw` refers to.
+    pub(crate) opacity_micromaps: Vec<Arc<OpacityMicromap>>,
 }
 
 impl Drop for Blas {
@@ -3677,10 +3682,12 @@ impl RawResourceAccess for Blas {
 }
 
 impl Blas {
-    /// The device memory this BLAS takes.
+    /// The device memory this BLAS takes, with its opacity micromaps.
     pub fn sizes(&self) -> wgt::AccelerationStructureSizes {
+        let micromaps = self.opacity_micromaps.iter().map(|m| m.size());
         wgt::AccelerationStructureSizes {
-            structure: self.size_info.acceleration_structure_size,
+            structure: self.size_info.acceleration_structure_size
+                + micromaps.sum::<wgt::BufferAddress>(),
             build_scratch: self.size_info.build_scratch_size,
             update_scratch: self.size_info.update_scratch_size,
             instances: 0,
@@ -3731,6 +3738,8 @@ impl Blas {
             device,
             compaction_buffer: None,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
+            opacity: None,
+            opacity_micromaps: Vec::new(),
         })
     }
 

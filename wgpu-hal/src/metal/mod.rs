@@ -93,6 +93,7 @@ impl crate::Api for Api {
     type PipelineCache = PipelineCache;
 
     type AccelerationStructure = AccelerationStructure;
+    type OpacityMicromap = OpacityMicromap;
 }
 
 crate::impl_dyn_resource!(
@@ -107,6 +108,7 @@ crate::impl_dyn_resource!(
     Device,
     Fence,
     Instance,
+    OpacityMicromap,
     PipelineCache,
     PipelineLayout,
     QuerySet,
@@ -1483,6 +1485,12 @@ impl AccelerationStructure {
 }
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}
+
+/// `EXPERIMENTAL_OPACITY_MICROMAP` is not supported here, so there is never one of these.
+#[derive(Debug)]
+pub enum OpacityMicromap {}
+
+impl crate::DynOpacityMicromap for OpacityMicromap {}
 unsafe impl Send for AccelerationStructure {}
 unsafe impl Sync for AccelerationStructure {}
 

@@ -4,17 +4,18 @@ use crate::{
     AccelerationStructureBuildSizes, AccelerationStructureDescriptor, Api, BindGroupDescriptor,
     BindGroupLayoutDescriptor, BufferDescriptor, BufferMapping, CommandEncoderDescriptor,
     ComputePipelineDescriptor, Device, DeviceError, FenceValue,
-    GetAccelerationStructureBuildSizesDescriptor, Label, MemoryRange, PipelineCacheDescriptor,
-    PipelineCacheError, PipelineError, PipelineLayoutDescriptor, RayObjectIntersectionState,
+    GetAccelerationStructureBuildSizesDescriptor, Label, MemoryRange, OpacityMicromapBuildSizes,
+    OpacityMicromapDescriptor, OpacityMicromapUsage, PipelineCacheDescriptor, PipelineCacheError,
+    PipelineError, PipelineLayoutDescriptor, RayObjectIntersectionState,
     RayTracingPipelineDescriptor, RenderPipelineDescriptor, SamplerDescriptor, ShaderError,
     ShaderInput, ShaderModuleDescriptor, TextureDescriptor, TextureViewDescriptor, TlasInstance,
 };
 
 use super::{
     DynAccelerationStructure, DynBindGroup, DynBindGroupLayout, DynBuffer, DynCommandEncoder,
-    DynComputePipeline, DynFence, DynPipelineCache, DynPipelineLayout, DynQuerySet, DynQueue,
-    DynRayTracingPipeline, DynRenderPipeline, DynResource, DynResourceExt as _, DynSampler,
-    DynShaderModule, DynTexture, DynTextureView,
+    DynComputePipeline, DynFence, DynOpacityMicromap, DynPipelineCache, DynPipelineLayout,
+    DynQuerySet, DynQueue, DynRayTracingPipeline, DynRenderPipeline, DynResource,
+    DynResourceExt as _, DynSampler, DynShaderModule, DynTexture, DynTextureView,
 };
 
 pub trait DynDevice: DynResource {
@@ -208,7 +209,7 @@ pub trait DynDevice: DynResource {
     /// Dynamic version of [Device::get_acceleration_structure_build_sizes]
     unsafe fn get_acceleration_structure_build_sizes(
         &self,
-        desc: &GetAccelerationStructureBuildSizesDescriptor<dyn DynBuffer>,
+        desc: &GetAccelerationStructureBuildSizesDescriptor<dyn DynBuffer, dyn DynOpacityMicromap>,
     ) -> AccelerationStructureBuildSizes;
     /// Dynamic version of [Device::get_acceleration_structure_device_address]
     unsafe fn get_acceleration_structure_device_address(
@@ -220,6 +221,18 @@ pub trait DynDevice: DynResource {
         &self,
         acceleration_structure: Box<dyn DynAccelerationStructure>,
     );
+    /// Dynamic version of [Device::get_opacity_micromap_build_sizes]
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        usage: &[OpacityMicromapUsage],
+    ) -> OpacityMicromapBuildSizes;
+    /// Dynamic version of [Device::create_opacity_micromap]
+    unsafe fn create_opacity_micromap(
+        &self,
+        desc: &OpacityMicromapDescriptor,
+    ) -> Result<Box<dyn DynOpacityMicromap>, DeviceError>;
+    /// Dynamic version of [Device::destroy_opacity_micromap]
+    unsafe fn destroy_opacity_micromap(&self, micromap: Box<dyn DynOpacityMicromap>);
     /// Dynamic version of [Device::tlas_instance_to_bytes]
     fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>);
 
@@ -630,11 +643,17 @@ impl<D: Device + DynResource> DynDevice for D {
 
     unsafe fn get_acceleration_structure_build_sizes(
         &self,
-        desc: &GetAccelerationStructureBuildSizesDescriptor<dyn DynBuffer>,
+        desc: &GetAccelerationStructureBuildSizesDescriptor<dyn DynBuffer, dyn DynOpacityMicromap>,
     ) -> AccelerationStructureBuildSizes {
         let entries = desc.entries.expect_downcast();
+        let opacity = desc
+            .opacity
+            .iter()
+            .map(|o| o.as_ref().map(|o| o.expect_downcast()))
+            .collect::<Vec<_>>();
         let desc = GetAccelerationStructureBuildSizesDescriptor {
             entries: &entries,
+            opacity: &opacity,
             flags: desc.flags,
         };
         unsafe { D::get_acceleration_structure_build_sizes(self, &desc) }
@@ -653,6 +672,25 @@ impl<D: Device + DynResource> DynDevice for D {
         acceleration_structure: Box<dyn DynAccelerationStructure>,
     ) {
         unsafe { D::destroy_acceleration_structure(self, acceleration_structure.unbox()) }
+    }
+
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        usage: &[OpacityMicromapUsage],
+    ) -> OpacityMicromapBuildSizes {
+        unsafe { D::get_opacity_micromap_build_sizes(self, usage) }
+    }
+
+    unsafe fn create_opacity_micromap(
+        &self,
+        desc: &OpacityMicromapDescriptor,
+    ) -> Result<Box<dyn DynOpacityMicromap>, DeviceError> {
+        unsafe { D::create_opacity_micromap(self, desc) }
+            .map(|m| -> Box<dyn DynOpacityMicromap> { Box::new(m) })
+    }
+
+    unsafe fn destroy_opacity_micromap(&self, micromap: Box<dyn DynOpacityMicromap>) {
+        unsafe { D::destroy_opacity_micromap(self, micromap.unbox()) }
     }
 
     fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>) {

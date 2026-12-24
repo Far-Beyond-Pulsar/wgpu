@@ -167,6 +167,14 @@ pub struct PhysicalDeviceFeatures {
     /// Features provided by `VK_KHR_acceleration_structure`.
     acceleration_structure: Option<vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'static>>,
 
+    /// Features provided by `VK_EXT_opacity_micromap`.
+    opacity_micromap: Option<vk::PhysicalDeviceOpacityMicromapFeaturesEXT<'static>>,
+
+    /// Features provided by `VK_KHR_synchronization2`, promoted to Vulkan 1.3.
+    ///
+    /// Only used for `VK_EXT_opacity_micromap`, which depends on it.
+    synchronization2: Option<vk::PhysicalDeviceSynchronization2FeaturesKHR<'static>>,
+
     /// Features provided by `VK_KHR_buffer_device_address`, promoted to Vulkan 1.2.
     ///
     /// We only use this feature for
@@ -284,6 +292,12 @@ impl PhysicalDeviceFeatures {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.acceleration_structure {
+            info = info.push_next(feature);
+        }
+        if let Some(ref mut feature) = self.opacity_micromap {
+            info = info.push_next(feature);
+        }
+        if let Some(ref mut feature) = self.synchronization2 {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.buffer_device_address {
@@ -565,6 +579,18 @@ impl PhysicalDeviceFeatures {
                             requested_features
                                 .contains(wgt::Features::ACCELERATION_STRUCTURE_BINDING_ARRAY),
                         ),
+                )
+            } else {
+                None
+            },
+            opacity_micromap: if enabled_extensions.contains(&ext::opacity_micromap::NAME) {
+                Some(vk::PhysicalDeviceOpacityMicromapFeaturesEXT::default().micromap(true))
+            } else {
+                None
+            },
+            synchronization2: if enabled_extensions.contains(&khr::synchronization2::NAME) {
+                Some(
+                    vk::PhysicalDeviceSynchronization2FeaturesKHR::default().synchronization2(true),
                 )
             } else {
                 None
@@ -1101,6 +1127,21 @@ impl PhysicalDeviceFeatures {
             supports_ray_query,
         );
 
+        features.set(
+            F::EXPERIMENTAL_OPACITY_MICROMAP,
+            supports_acceleration_structures
+                && caps.supports_extension(khr::synchronization2::NAME)
+                && self
+                    .opacity_micromap
+                    .as_ref()
+                    .is_some_and(|features| features.micromap != 0)
+                && caps.opacity_micromap.as_ref().is_some_and(|properties| {
+                    let level = u32::from(wgt::MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL);
+                    properties.max_opacity2_state_subdivision_level >= level
+                        && properties.max_opacity4_state_subdivision_level >= level
+                }),
+        );
+
         // Binding arrays of TLAS are supported on Vulkan when ray queries are supported.
         //
         // Note: this flag is used for shader-side `binding_array<acceleration_structure>` as well as
@@ -1299,6 +1340,10 @@ pub struct PhysicalDeviceProperties {
     /// Additional `vk::PhysicalDevice` properties from the
     /// `VK_KHR_acceleration_structure` extension.
     acceleration_structure: Option<vk::PhysicalDeviceAccelerationStructurePropertiesKHR<'static>>,
+
+    /// Additional `vk::PhysicalDevice` properties from the
+    /// `VK_EXT_opacity_micromap` extension.
+    opacity_micromap: Option<vk::PhysicalDeviceOpacityMicromapPropertiesEXT<'static>>,
 
     /// Additional `vk::PhysicalDevice` properties from the
     /// `VK_KHR_ray_tracing_pipeline` extension.
@@ -1581,6 +1626,13 @@ impl PhysicalDeviceProperties {
             extensions.push(khr::deferred_host_operations::NAME);
             extensions.push(khr::acceleration_structure::NAME);
             extensions.push(khr::buffer_device_address::NAME);
+        }
+
+        // Require `VK_EXT_opacity_micromap` and `VK_KHR_synchronization2`, which it depends on, if
+        // `EXPERIMENTAL_OPACITY_MICROMAP` was requested.
+        if requested_features.contains(wgt::Features::EXPERIMENTAL_OPACITY_MICROMAP) {
+            extensions.push(ext::opacity_micromap::NAME);
+            extensions.push(khr::synchronization2::NAME);
         }
 
         // Require `VK_KHR_ray_query` if `EXPERIMENTAL_RAY_QUERY` was requested
@@ -2097,6 +2149,9 @@ impl super::InstanceShared {
                 let supports_acceleration_structure =
                     capabilities.supports_extension(khr::acceleration_structure::NAME);
 
+                let supports_opacity_micromap =
+                    capabilities.supports_extension(ext::opacity_micromap::NAME);
+
                 let supports_ray_tracing_pipeline =
                     capabilities.supports_extension(khr::ray_tracing_pipeline::NAME);
 
@@ -2131,6 +2186,13 @@ impl super::InstanceShared {
                     let next = capabilities
                         .descriptor_indexing
                         .insert(vk::PhysicalDeviceDescriptorIndexingPropertiesEXT::default());
+                    properties2 = properties2.push_next(next);
+                }
+
+                if supports_opacity_micromap {
+                    let next = capabilities
+                        .opacity_micromap
+                        .insert(vk::PhysicalDeviceOpacityMicromapPropertiesEXT::default());
                     properties2 = properties2.push_next(next);
                 }
 
@@ -2347,6 +2409,13 @@ impl super::InstanceShared {
                 let next = features
                     .acceleration_structure
                     .insert(vk::PhysicalDeviceAccelerationStructureFeaturesKHR::default());
+                features2 = features2.push_next(next);
+            }
+
+            if capabilities.supports_extension(ext::opacity_micromap::NAME) {
+                let next = features
+                    .opacity_micromap
+                    .insert(vk::PhysicalDeviceOpacityMicromapFeaturesEXT::default());
                 features2 = features2.push_next(next);
             }
 
@@ -2953,6 +3022,22 @@ impl super::Adapter {
             } else {
                 None
             };
+        let opacity_micromap_fns = if enabled_extensions.contains(&ext::opacity_micromap::NAME)
+            && enabled_extensions.contains(&khr::synchronization2::NAME)
+        {
+            Some(super::OpacityMicromapDeviceExtensionFunctions {
+                opacity_micromap: ext::opacity_micromap::Device::new(
+                    &self.instance.raw,
+                    &raw_device,
+                ),
+                synchronization2: khr::synchronization2::Device::new(
+                    &self.instance.raw,
+                    &raw_device,
+                ),
+            })
+        } else {
+            None
+        };
         let mesh_shading_fns = if enabled_extensions.contains(&ext::mesh_shader::NAME) {
             Some(ext::mesh_shader::Device::new(
                 &self.instance.raw,
@@ -3257,6 +3342,7 @@ impl super::Adapter {
                 timeline_semaphore: timeline_semaphore_fn,
                 ray_tracing: ray_tracing_fns,
                 ray_tracing_pipelines: ray_tracing_pipeline_fns,
+                opacity_micromap: opacity_micromap_fns,
                 mesh_shading: mesh_shading_fns,
                 external_memory_fd: external_memory_fd_fn,
                 external_memory_win32: external_memory_win32_fn,

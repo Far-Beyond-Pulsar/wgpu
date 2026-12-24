@@ -2569,7 +2569,11 @@ impl crate::Device for super::Device {
 
     unsafe fn get_acceleration_structure_build_sizes<'a>(
         &self,
-        desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, super::Buffer>,
+        desc: &crate::GetAccelerationStructureBuildSizesDescriptor<
+            'a,
+            super::Buffer,
+            super::OpacityMicromap,
+        >,
     ) -> crate::AccelerationStructureBuildSizes {
         let mut geometry_desc;
         let device5 = self.raw.cast::<Direct3D12::ID3D12Device5>().unwrap();
@@ -2751,6 +2755,24 @@ impl crate::Device for super::Device {
 
     fn generate_allocator_report(&self) -> Option<wgt::AllocatorReport> {
         Some(self.mem_allocator.generate_report())
+    }
+
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        _usage: &[crate::OpacityMicromapUsage],
+    ) -> crate::OpacityMicromapBuildSizes {
+        unimplemented!()
+    }
+
+    unsafe fn create_opacity_micromap(
+        &self,
+        _desc: &crate::OpacityMicromapDescriptor,
+    ) -> Result<super::OpacityMicromap, crate::DeviceError> {
+        unimplemented!()
+    }
+
+    unsafe fn destroy_opacity_micromap(&self, micromap: super::OpacityMicromap) {
+        match micromap {}
     }
 
     fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>) {

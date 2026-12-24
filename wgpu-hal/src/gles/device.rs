@@ -2165,7 +2165,11 @@ impl crate::Device for super::Device {
     }
     unsafe fn get_acceleration_structure_build_sizes<'a>(
         &self,
-        _desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, super::Buffer>,
+        _desc: &crate::GetAccelerationStructureBuildSizesDescriptor<
+            'a,
+            super::Buffer,
+            super::OpacityMicromap,
+        >,
     ) -> crate::AccelerationStructureBuildSizes {
         unimplemented!()
     }
@@ -2179,6 +2183,24 @@ impl crate::Device for super::Device {
         &self,
         _acceleration_structure: super::AccelerationStructure,
     ) {
+    }
+
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        _usage: &[crate::OpacityMicromapUsage],
+    ) -> crate::OpacityMicromapBuildSizes {
+        unimplemented!()
+    }
+
+    unsafe fn create_opacity_micromap(
+        &self,
+        _desc: &crate::OpacityMicromapDescriptor,
+    ) -> Result<super::OpacityMicromap, crate::DeviceError> {
+        unimplemented!()
+    }
+
+    unsafe fn destroy_opacity_micromap(&self, micromap: super::OpacityMicromap) {
+        match micromap {}
     }
 
     fn tlas_instance_to_bytes(&self, _instance: TlasInstance, _to_extend: &mut Vec<u8>) {

@@ -13,6 +13,7 @@ mod immediates;
 mod instance;
 mod late_binding_size;
 mod mesh_shader;
+mod opacity_micromap;
 mod overrides;
 mod ray_tracing_invocation_reorder;
 mod ray_tracing_pipeline;

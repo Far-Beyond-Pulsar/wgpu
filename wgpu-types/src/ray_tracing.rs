@@ -57,6 +57,94 @@ pub enum BlasGeometrySizeDescriptors {
     },
 }
 
+/// The highest [`OpacityMicromapTriangle::subdivision_level`].
+pub const MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL: u16 = 12;
+
+/// How the micro-triangles of an opacity micromap are stored.
+#[repr(u16)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, bytemuck::NoUninit)]
+pub enum OpacityMicromapFormat {
+    /// One bit for each micro-triangle: 0 is transparent, 1 is opaque.
+    TwoState = 1,
+    /// Two bits for each micro-triangle: 0 is transparent, 1 is opaque, 2 is unknown
+    /// (transparent if a trace forces two states), 3 is unknown (opaque if a trace forces two
+    /// states). An unknown micro-triangle returns a candidate to the shader, as geometry with
+    /// no micromap does.
+    FourState = 2,
+}
+
+impl OpacityMicromapFormat {
+    /// The bytes one triangle with `subdivision_level` takes in [`BlasTriangleOpacity::data`].
+    #[must_use]
+    pub const fn triangle_size(self, subdivision_level: u16) -> u32 {
+        let bits: u32 = match self {
+            Self::TwoState => 1,
+            Self::FourState => 2,
+        };
+        (bits << (2 * subdivision_level as u32)).div_ceil(8)
+    }
+}
+
+/// One entry of an opacity micromap: the states of the `4^subdivision_level` micro-triangles
+/// of a triangle. Several triangles can use the same entry.
+///
+/// The micro-triangles are stored from the lowest bit up, in the order [`Self::split`] gives.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, bytemuck::NoUninit)]
+pub struct OpacityMicromapTriangle {
+    /// Where the states start, in bytes from the start of [`BlasTriangleOpacity::data`].
+    pub data_offset: u32,
+    /// How many times the triangle is split in four, at most
+    /// [`MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL`].
+    pub subdivision_level: u16,
+    /// How the states are stored.
+    pub format: OpacityMicromapFormat,
+}
+
+impl OpacityMicromapTriangle {
+    /// Splits a triangle in four, in the order the micro-triangles are stored: all states inside
+    /// the first part come before those inside the second, and so on. Splitting the parts again,
+    /// `subdivision_level` times in all, gives the micro-triangles.
+    ///
+    /// `corners` are the three vertices in order, in any space (positions, texture coordinates).
+    #[must_use]
+    pub fn split<const N: usize>(corners: [[f32; N]; 3]) -> [[[f32; N]; 3]; 4] {
+        let middle =
+            |p: [f32; N], q: [f32; N]| core::array::from_fn(|axis| (p[axis] + q[axis]) * 0.5);
+        let [a, b, c] = corners;
+        let (ab, bc, ca) = (middle(a, b), middle(b, c), middle(c, a));
+        [[a, ab, ca], [ca, bc, ab], [ab, b, bc], [bc, ca, c]]
+    }
+}
+
+/// The opacity micromap of one triangle geometry in a bottom level acceleration structure.
+///
+/// Where the micromap is opaque or transparent, a ray query commits the hit or skips it without
+/// returning a candidate. This applies to geometry without
+/// [`AccelerationStructureGeometryFlags::OPAQUE`].
+#[derive(Copy, Clone, Debug)]
+pub struct BlasTriangleOpacity<'a> {
+    /// The entries that `indices` refers to.
+    pub micromaps: &'a [OpacityMicromapTriangle],
+    /// The states of all entries.
+    pub data: &'a [u8],
+    /// For each triangle of the geometry, its entry in `micromaps`, or one of the `ALL_*` values
+    /// for a triangle that has one state everywhere.
+    pub indices: &'a [i32],
+}
+
+impl BlasTriangleOpacity<'_> {
+    /// The index of a triangle that is transparent everywhere.
+    pub const ALL_TRANSPARENT: i32 = -1;
+    /// The index of a triangle that is opaque everywhere.
+    pub const ALL_OPAQUE: i32 = -2;
+    /// The index of a triangle that is unknown everywhere (transparent if a trace forces two
+    /// states).
+    pub const ALL_UNKNOWN_TRANSPARENT: i32 = -3;
+    /// The index of a triangle that is unknown everywhere (opaque if a trace forces two states).
+    pub const ALL_UNKNOWN_OPAQUE: i32 = -4;
+}
+
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -97,6 +185,7 @@ pub enum AccelerationStructureUpdateMode {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct AccelerationStructureSizes {
     /// Bytes of the acceleration structure itself. For a compacted BLAS, its compacted size.
+    /// Includes the opacity micromaps, which a BLAS shares with its compacted copy.
     pub structure: crate::BufferAddress,
     /// Scratch bytes a full build needs. Scratch memory is allocated for the builds that use it
     /// and freed once they are done.
@@ -253,5 +342,69 @@ bitflags::bitflags! {
         /// [AccelerationStructureGeometryFlags] and is in turn overridden by the ray flags in
         /// the shader.
         const FORCE_NO_OPAQUE = 1 << 2;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use super::*;
+
+    /// `BarycentricsToSpaceFillingCurveIndex` from the specification of
+    /// `VK_EXT_opacity_micromap`.
+    fn index_of(u: f32, v: f32, level: u32) -> u32 {
+        let side = 1u32 << level;
+        let (fu, fv) = (u * side as f32, v * side as f32);
+        let (mut iu, mut iv) = (fu as u32, fv as u32);
+        let (uf, vf) = (fu - iu as f32, fv - iv as f32);
+        iu = iu.min(side - 1);
+        iv = iv.min(side - 1);
+        let iuv = iu + iv;
+        if iuv >= side {
+            iu -= iuv - side + 1;
+        }
+        let mut iw = !(iu + iv);
+        if uf + vf >= 1.0 && iuv < side - 1 {
+            iw = iw.wrapping_sub(1);
+        }
+        let b0 = !(iu ^ iw) & (side - 1);
+        let t = (iu ^ iv) & b0;
+        let f = [1, 2, 4, 8].iter().fold(t, |f, shift| f ^ (f >> shift));
+        let b1 = ((f ^ iu) & !b0) | t;
+        (0..level).fold(0, |index, bit| {
+            index | ((b0 >> bit) & 1) << (2 * bit) | ((b1 >> bit) & 1) << (2 * bit + 1)
+        })
+    }
+
+    #[test]
+    fn splitting_a_triangle_gives_the_storage_order() {
+        for level in 0..=6 {
+            let mut parts = vec![[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]];
+            for _ in 0..level {
+                parts = parts
+                    .into_iter()
+                    .flat_map(OpacityMicromapTriangle::split)
+                    .collect::<Vec<_>>();
+            }
+            for (index, [a, b, c]) in parts.iter().enumerate() {
+                let [u, v]: [f32; 2] = core::array::from_fn(|i| (a[i] + b[i] + c[i]) / 3.0);
+                assert_eq!(index_of(u, v, level), index as u32, "level {level}");
+            }
+        }
+    }
+
+    #[test]
+    fn opacity_triangle_sizes_are_whole_bytes() {
+        let sizes =
+            |format: OpacityMicromapFormat| [0, 1, 2, 3, 12].map(|l| format.triangle_size(l));
+        assert_eq!(
+            sizes(OpacityMicromapFormat::TwoState),
+            [1, 1, 2, 8, 1 << 21]
+        );
+        assert_eq!(
+            sizes(OpacityMicromapFormat::FourState),
+            [1, 1, 4, 16, 1 << 22]
+        );
     }
 }

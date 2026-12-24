@@ -3,16 +3,16 @@ use core::ops::Range;
 
 use crate::{
     AccelerationStructureBarrier, Api, Attachment, BufferBarrier, BufferBinding, BufferCopy,
-    BufferTextureCopy, BuildAccelerationStructureDescriptor, ColorAttachment, CommandEncoder,
-    ComputePassDescriptor, DepthStencilAttachment, DeviceError, DynRayTracingPipeline, Label,
-    MemoryRange, PassTimestampWrites, RayTracingPassDescriptor, Rect, RenderPassDescriptor,
-    TextureBarrier, TextureCopy,
+    BufferTextureCopy, BuildAccelerationStructureDescriptor, BuildOpacityMicromapDescriptor,
+    ColorAttachment, CommandEncoder, ComputePassDescriptor, DepthStencilAttachment, DeviceError,
+    DynRayTracingPipeline, Label, MemoryRange, PassTimestampWrites, RayTracingPassDescriptor, Rect,
+    RenderPassDescriptor, TextureBarrier, TextureCopy,
 };
 
 use super::{
     DynAccelerationStructure, DynBindGroup, DynBuffer, DynCommandBuffer, DynComputePipeline,
-    DynPipelineLayout, DynQuerySet, DynRenderPipeline, DynResource, DynResourceExt as _,
-    DynTexture, DynTextureView,
+    DynOpacityMicromap, DynPipelineLayout, DynQuerySet, DynRenderPipeline, DynResource,
+    DynResourceExt as _, DynTexture, DynTextureView,
 };
 
 pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
@@ -270,7 +270,13 @@ pub trait DynCommandEncoder: DynResource + core::fmt::Debug {
             'a,
             dyn DynBuffer,
             dyn DynAccelerationStructure,
+            dyn DynOpacityMicromap,
         >],
+    );
+    /// Dynamic version of [CommandEncoder::build_opacity_micromaps]
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        descriptors: &[BuildOpacityMicromapDescriptor<'_, dyn DynBuffer, dyn DynOpacityMicromap>],
     );
     /// Dynamic version of [CommandEncoder::place_acceleration_structure_barrier]
     unsafe fn place_acceleration_structure_barrier(
@@ -804,34 +810,66 @@ impl<C: CommandEncoder + DynResource> DynCommandEncoder for C {
             'a,
             dyn DynBuffer,
             dyn DynAccelerationStructure,
+            dyn DynOpacityMicromap,
         >],
     ) {
         // Need to collect entries here so we can reference them in the descriptor.
         // TODO: API should be redesigned to avoid this and other descriptor copies that happen due to the dyn api.
         let descriptor_entries = descriptors
             .iter()
-            .map(|d| d.entries.expect_downcast())
+            .map(|d| {
+                let opacity = d
+                    .opacity
+                    .iter()
+                    .map(|o| o.as_ref().map(|o| o.expect_downcast()))
+                    .collect::<Vec<_>>();
+                (d.entries.expect_downcast(), opacity)
+            })
             .collect::<Vec<_>>();
+        let descriptors =
+            descriptors
+                .iter()
+                .zip(descriptor_entries.iter())
+                .map(
+                    |(d, (entries, opacity))| BuildAccelerationStructureDescriptor::<
+                        <C::A as Api>::Buffer,
+                        <C::A as Api>::AccelerationStructure,
+                        <C::A as Api>::OpacityMicromap,
+                    > {
+                        entries,
+                        opacity,
+                        mode: d.mode,
+                        flags: d.flags,
+                        source_acceleration_structure: d
+                            .source_acceleration_structure
+                            .map(|a| a.expect_downcast_ref()),
+                        destination_acceleration_structure: d
+                            .destination_acceleration_structure
+                            .expect_downcast_ref(),
+                        scratch_buffer: d.scratch_buffer.expect_downcast_ref(),
+                        scratch_buffer_offset: d.scratch_buffer_offset,
+                    },
+                );
+        unsafe { C::build_acceleration_structures(self, descriptors.len() as _, descriptors) };
+    }
+
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        descriptors: &[BuildOpacityMicromapDescriptor<'_, dyn DynBuffer, dyn DynOpacityMicromap>],
+    ) {
         let descriptors = descriptors
             .iter()
-            .zip(descriptor_entries.iter())
-            .map(|(d, entries)| BuildAccelerationStructureDescriptor::<
-                <C::A as Api>::Buffer,
-                <C::A as Api>::AccelerationStructure,
-            > {
-                entries,
-                mode: d.mode,
-                flags: d.flags,
-                source_acceleration_structure: d
-                    .source_acceleration_structure
-                    .map(|a| a.expect_downcast_ref()),
-                destination_acceleration_structure: d
-                    .destination_acceleration_structure
-                    .expect_downcast_ref(),
+            .map(|d| BuildOpacityMicromapDescriptor {
+                usage: d.usage,
+                input: d.input.expect_downcast_ref(),
+                triangles_offset: d.triangles_offset,
+                data_offset: d.data_offset,
+                destination: d.destination.expect_downcast_ref(),
                 scratch_buffer: d.scratch_buffer.expect_downcast_ref(),
                 scratch_buffer_offset: d.scratch_buffer_offset,
-            });
-        unsafe { C::build_acceleration_structures(self, descriptors.len() as _, descriptors) };
+            })
+            .collect::<Vec<_>>();
+        unsafe { C::build_opacity_micromaps(self, &descriptors) };
     }
 
     unsafe fn place_acceleration_structure_barrier(
