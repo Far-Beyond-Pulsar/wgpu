@@ -251,6 +251,9 @@ pub(crate) fn build_acceleration_structures(
         state.tracker.tlas_s.insert_single(tlas.clone());
 
         let first_byte_index = instance_buffer_staging_source.len();
+        instance_buffer_staging_source.reserve(
+            package.instances.len() * state.device.alignments.raw_tlas_instance_size as usize,
+        );
 
         let mut dependencies = Vec::new();
         let mut seen_dependencies = FastHashSet::<TrackerIndex>::default();
