@@ -52,7 +52,7 @@ Bottom level categories:
 
 #### DX12
 
-- `Features::PIPELINE_CACHE` is now supported when shaders are compiled with DXC, the statically linked one included (which reports no commit: it is identified by what it compiles). The cache holds the compiled bytecode, so shaders found in it are not compiled again.
+- `Features::PIPELINE_CACHE` is now supported when shaders are compiled with DXC. The cache holds the compiled bytecode, so shaders found in it are not compiled again.
 
 ### Performance
 
