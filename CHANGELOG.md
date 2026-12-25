@@ -62,6 +62,10 @@ Bottom level categories:
 
 ### Bug Fixes
 
+#### General
+
+- A BLAS is now kept until the submissions that trace it through a TLAS are done, also when that TLAS is built again without it and the BLAS is dropped meanwhile.
+
 #### DX12
 
 - An acceleration structure update without a source structure is now done in place, as `wgpu-hal` documents, instead of reading from a null source.

@@ -361,6 +361,9 @@ pub(crate) struct EncoderInFlight {
     pub(crate) pending_textures: FastHashMap<TrackerIndex, Arc<Texture>>,
     /// These are the BLASes that have been tracked by `PendingWrites`.
     pub(crate) pending_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
+    /// HELIO PATCH: the BLASes of the TLASes these commands read. `trackers` has only the
+    /// TLASes, and a TLAS built again lets go of the BLASes it no longer has.
+    _read_blas_s: Vec<Arc<Vec<Arc<Blas>>>>,
     /// These are the shader binding data buffers that have been tracked by `PendingWrites`.
     /// Only need to keep these live while the writes wait.
     _pending_shader_binding_data: Vec<Arc<ray_tracing_pipeline::ShaderBindingData>>,
@@ -652,6 +655,7 @@ impl PendingWrites {
                 pending_buffers,
                 pending_textures,
                 pending_blas_s,
+                _read_blas_s: Vec::new(),
                 _pending_shader_binding_data: pending_shader_binding_data,
             };
 
@@ -1706,6 +1710,7 @@ impl Queue {
 
                     let baked = match cmd_buf_data {
                         Ok(cmd_buf_data) => {
+                            let mut read_blas_s = Vec::new();
                             let res = validate_command_buffer(
                                 command_buffer,
                                 self,
@@ -1714,6 +1719,7 @@ impl Queue {
                                 &mut submission.surface_textures,
                                 &mut used_surface_textures,
                                 &mut submission.command_index_guard,
+                                &mut read_blas_s,
                             );
                             if let Err(err) = res {
                                 #[cfg(feature = "trace")]
@@ -1731,9 +1737,11 @@ impl Queue {
                                 self.trace_submission(submit_index, commands);
                             }
 
-                            cmd_buf_data
-                                .set_acceleration_structure_dependencies(&submission.snatch_guard);
-                            cmd_buf_data.into_baked_commands()
+                            cmd_buf_data.set_acceleration_structure_dependencies(
+                                &submission.snatch_guard,
+                                &read_blas_s,
+                            );
+                            (cmd_buf_data.into_baked_commands(), read_blas_s)
                         }
                         Err(err) => {
                             #[cfg(feature = "trace")]
@@ -1771,7 +1779,7 @@ impl Queue {
                 // Note: locking the trackers has to be done after the storages
                 let mut trackers = self.device.trackers.lock();
 
-                for mut baked in baked_command_buffers {
+                for (mut baked, read_blas_s) in baked_command_buffers {
                     profiling::scope!("process baked commands");
 
                     if let Err(e) = baked
@@ -1864,6 +1872,7 @@ impl Queue {
                         pending_buffers: FastHashMap::default(),
                         pending_textures: FastHashMap::default(),
                         pending_blas_s: FastHashMap::default(),
+                        _read_blas_s: read_blas_s,
                         _pending_shader_binding_data: Vec::new(),
                     });
                 }
@@ -2295,6 +2304,7 @@ fn validate_command_buffer(
     surface_textures: &mut FastHashMap<*const Texture, Arc<Texture>>,
     used_surface_textures: &mut track::TextureUsageScope,
     command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
+    read_blas_s: &mut Vec<Arc<Vec<Arc<Blas>>>>,
 ) -> Result<(), QueueSubmitError> {
     command_buffer.same_device_as(queue)?;
 
@@ -2350,9 +2360,11 @@ fn validate_command_buffer(
             }
         }
 
-        if let Err(e) =
-            cmd_buf_data.validate_acceleration_structure_actions(snatch_guard, command_index_guard)
-        {
+        if let Err(e) = cmd_buf_data.validate_acceleration_structure_actions(
+            snatch_guard,
+            command_index_guard,
+            read_blas_s,
+        ) {
             return Err(e.into());
         }
     }

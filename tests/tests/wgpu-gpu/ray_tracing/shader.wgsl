@@ -140,3 +140,15 @@ fn invalid_usages() {
         rayQueryProceed(&rq);
     }
 }
+
+// Long enough to still run when the test looks.
+@workgroup_size(8, 8)
+@compute
+fn trace_for_long() {
+    for (var i = 0u; i < 64u; i++) {
+        var rq: ray_query;
+        rayQueryInitialize(&rq, acc_struct, RayDesc(0u, 0xFFu, 0.001, 100000.0, vec3f(0.0, 0.0, f32(i)), vec3f(0.0, 0.0, 1.0)));
+        rayQueryProceed(&rq);
+        out.kind = rayQueryGetCommittedIntersection(&rq).kind;
+    }
+}
