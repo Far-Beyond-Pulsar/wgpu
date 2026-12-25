@@ -14,7 +14,9 @@ use crate::{
         bind::{Binder, BinderError},
         compute_command::ArcComputeCommand,
         encoder::EncodingState,
-        memory_init::{fixup_discarded_surfaces, SurfacesInDiscardState},
+        memory_init::{
+            fixup_discarded_surfaces, CommandBufferTextureMemoryActions, SurfacesInDiscardState,
+        },
         pass::{self, flush_bindings_helper, ImmediateState},
         pass_base, pass_try,
         query::{
@@ -286,7 +288,13 @@ struct State<'scope, 'snatch_guard, 'cmd_enc> {
 
     active_query: Option<(Arc<QuerySet>, u32)>,
 
-    intermediate_trackers: Tracker,
+    /// The states the pass's dispatches leave resources in, merged into the
+    /// command buffer's tracker after the pass.
+    ///
+    /// HELIO PATCH: `None` when the pass is recorded in place
+    /// ([`records_in_place`]): its dispatches then take their barriers from
+    /// the command buffer's tracker itself.
+    intermediate_trackers: Option<Tracker>,
 
     /// HELIO PATCH: the overlapping span the pass is in (`begin_overlap`).
     overlap: Option<Overlap>,
@@ -305,6 +313,38 @@ struct Overlap {
     /// The span's indirect dispatches, in order, with the slot each one's
     /// arguments were validated into (front: the next one).
     validated: alloc::collections::VecDeque<(Arc<Buffer>, u64, u32)>,
+}
+
+/// The tracker a compute pass's barriers come from. See
+/// [`State::intermediate_trackers`].
+fn barrier_tracker<'a>(
+    intermediate: &'a mut Option<Tracker>,
+    command_buffer: &'a mut Tracker,
+) -> &'a mut Tracker {
+    intermediate.as_mut().unwrap_or(command_buffer)
+}
+
+/// HELIO PATCH: whether a compute pass can go into the command buffer that is
+/// being recorded.
+///
+/// Barriers are allowed between dispatches, so a compute pass needs nothing
+/// recorded before it, unlike a render pass. The exception is a surface that an
+/// earlier render pass discarded and this pass reads. It is cleared first.
+fn records_in_place(
+    commands: &[ArcComputeCommand],
+    texture_memory_actions: &CommandBufferTextureMemoryActions,
+) -> bool {
+    !texture_memory_actions.has_discards()
+        || !commands.iter().any(|command| match command {
+            ArcComputeCommand::SetBindGroup {
+                bind_group: Some(bind_group),
+                ..
+            } => bind_group
+                .texture_init_actions
+                .iter()
+                .any(|action| texture_memory_actions.discarded(&action.texture)),
+            _ => false,
+        })
 }
 
 impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
@@ -401,18 +441,16 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
         // dropping `UsageScope`s is significant (even with the pool), we
         // add and then remove usage from a single usage scope.
 
+        let trackers = barrier_tracker(&mut self.intermediate_trackers, self.pass.base.tracker);
         for bind_group in self.pass.binder.list_active() {
-            self.intermediate_trackers
-                .set_and_remove_from_usage_scope_sparse(&mut self.pass.scope, &bind_group.used);
+            trackers.set_and_remove_from_usage_scope_sparse(&mut self.pass.scope, &bind_group.used);
         }
 
         if track_indirect_buffer {
-            self.intermediate_trackers
-                .buffers
-                .set_and_remove_from_usage_scope_sparse(
-                    &mut self.pass.scope.buffers,
-                    indirect_buffer.map(|buf| buf.tracker_index()),
-                );
+            trackers.buffers.set_and_remove_from_usage_scope_sparse(
+                &mut self.pass.scope.buffers,
+                indirect_buffer.map(|buf| buf.tracker_index()),
+            );
         } else if let Some(buffer) = indirect_buffer {
             self.pass
                 .scope
@@ -422,13 +460,15 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
 
         flush_bindings_helper(&mut self.pass)?;
 
+        let trackers = barrier_tracker(&mut self.intermediate_trackers, self.pass.base.tracker);
+
         // HELIO PATCH: in an overlapping span, a resource that stays in a
         // writable storage state takes no barrier between dispatches.
         if self.overlap.is_some() {
-            self.intermediate_trackers.buffers.retain_transitions(|t| {
+            trackers.buffers.retain_transitions(|t| {
                 !(t.from == t.to && wgt::BufferUses::STORAGE_READ_WRITE.contains(t.to))
             });
-            self.intermediate_trackers.textures.retain_transitions(|t| {
+            trackers.textures.retain_transitions(|t| {
                 !(t.from == t.to
                     && (wgt::TextureUses::STORAGE_WRITE_ONLY
                         | wgt::TextureUses::STORAGE_READ_WRITE
@@ -439,7 +479,7 @@ impl<'scope, 'snatch_guard, 'cmd_enc> State<'scope, 'snatch_guard, 'cmd_enc> {
 
         CommandEncoder::drain_barriers(
             self.pass.base.raw_encoder,
-            &mut self.intermediate_trackers,
+            trackers,
             self.pass.base.snatch_guard,
         );
         Ok(())
@@ -474,8 +514,7 @@ fn transition_resources(
         buffer_ids.push(buffer_transition.buffer.tracker_index());
     }
 
-    state
-        .intermediate_trackers
+    barrier_tracker(&mut state.intermediate_trackers, state.pass.base.tracker)
         .buffers
         .set_and_remove_from_usage_scope_sparse(&mut state.pass.scope.buffers, buffer_ids);
 
@@ -496,15 +535,14 @@ fn transition_resources(
         textures.insert_single(texture_transition.texture, texture_transition.state);
     }
 
-    state
-        .intermediate_trackers
+    barrier_tracker(&mut state.intermediate_trackers, state.pass.base.tracker)
         .textures
         .set_and_remove_from_usage_scope_sparse(&mut state.pass.scope.textures, &textures);
 
     // Record any needed barriers based on tracker data
     CommandEncoder::drain_barriers(
         state.pass.base.raw_encoder,
-        &mut state.intermediate_trackers,
+        barrier_tracker(&mut state.intermediate_trackers, state.pass.base.tracker),
         state.pass.base.snatch_guard,
     );
     Ok(())
@@ -669,17 +707,25 @@ pub(super) fn encode_compute_pass(
 
     let device = parent_state.device;
 
-    // We automatically keep extending command buffers over time, and because
-    // we want to insert a command buffer _before_ what we're about to record,
-    // we need to make sure to close the previous one.
-    parent_state
-        .raw_encoder
-        .close_if_open()
-        .map_pass_err(pass_scope)?;
-    let raw_encoder = parent_state
-        .raw_encoder
-        .open_pass(base.label.as_deref())
-        .map_pass_err(pass_scope)?;
+    let in_place = records_in_place(&base.commands, parent_state.texture_memory_actions);
+    let raw_encoder = if in_place {
+        parent_state
+            .raw_encoder
+            .open_if_closed()
+            .map_pass_err(pass_scope)?
+    } else {
+        // We automatically keep extending command buffers over time, and because
+        // we want to insert a command buffer _before_ what we're about to record,
+        // we need to make sure to close the previous one.
+        parent_state
+            .raw_encoder
+            .close_if_open()
+            .map_pass_err(pass_scope)?;
+        parent_state
+            .raw_encoder
+            .open_pass(base.label.as_deref())
+            .map_pass_err(pass_scope)?
+    };
 
     let mut debug_scope_depth = 0;
 
@@ -711,10 +757,8 @@ pub(super) fn encode_compute_pass(
         },
         active_query: None,
 
-        intermediate_trackers: Tracker::new(
-            device.ordered_buffer_usages,
-            device.ordered_texture_usages,
-        ),
+        intermediate_trackers: (!in_place)
+            .then(|| Tracker::new(device.ordered_buffer_usages, device.ordered_texture_usages)),
 
         overlap: None,
     };
@@ -943,6 +987,11 @@ pub(super) fn encode_compute_pass(
         ..
     } = state;
 
+    let Some(intermediate_trackers) = intermediate_trackers else {
+        debug_assert!(pending_discard_init_fixups.is_empty());
+        return Ok(());
+    };
+
     // Stop the current command encoder.
     parent_state.raw_encoder.close().map_pass_err(pass_scope)?;
 
@@ -1069,10 +1118,10 @@ fn begin_overlap(
         if !span.is_empty() {
             let mut sources = Vec::new();
             for (buffer, _) in &span {
-                if let Some(transition) = state
-                    .intermediate_trackers
-                    .buffers
-                    .set_single(buffer, wgt::BufferUses::STORAGE_READ_ONLY)
+                if let Some(transition) =
+                    barrier_tracker(&mut state.intermediate_trackers, state.pass.base.tracker)
+                        .buffers
+                        .set_single(buffer, wgt::BufferUses::STORAGE_READ_ONLY)
                 {
                     sources.push(transition.into_hal(buffer, guard));
                 }
@@ -1289,10 +1338,10 @@ fn dispatch_workgroups_indirect(
             );
         }
 
-        let src_transition = state
-            .intermediate_trackers
-            .buffers
-            .set_single(&buffer, wgt::BufferUses::STORAGE_READ_ONLY);
+        let src_transition =
+            barrier_tracker(&mut state.intermediate_trackers, state.pass.base.tracker)
+                .buffers
+                .set_single(&buffer, wgt::BufferUses::STORAGE_READ_ONLY);
         let src_barrier = src_transition
             .map(|transition| transition.into_hal(&buffer, state.pass.base.snatch_guard));
         unsafe {

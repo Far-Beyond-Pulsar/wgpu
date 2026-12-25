@@ -92,7 +92,7 @@ impl BufferUsageScope {
         self.metadata.tracker_assert_in_bounds(index);
     }
     pub fn clear(&mut self) {
-        self.state.clear();
+        // The state of an index that is not a member is never read.
         self.metadata.clear();
     }
 
