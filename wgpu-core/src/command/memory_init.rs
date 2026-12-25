@@ -163,6 +163,19 @@ impl CommandBufferTextureMemoryActions {
         immediately_necessary_clears
     }
 
+    /// HELIO PATCH: whether a surface is discarded and not yet written again.
+    pub(crate) fn has_discards(&self) -> bool {
+        !self.discards.is_empty()
+    }
+
+    /// HELIO PATCH: whether a surface of `texture` is discarded and not yet
+    /// written again.
+    pub(crate) fn discarded(&self, texture: &Arc<Texture>) -> bool {
+        self.discards
+            .iter()
+            .any(|discard| discard.texture.is_equal(texture))
+    }
+
     // Shortcut for register_init_action when it is known that the action is an
     // implicit init, not requiring any immediate resource init.
     pub(crate) fn register_implicit_init(

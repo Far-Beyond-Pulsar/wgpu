@@ -56,6 +56,11 @@ Bottom level categories:
 
 ### Performance
 
+#### General
+
+- Compute passes are recorded into the command buffer that is already open, instead of into one of their own with another for the barriers before it. A frame of many compute passes finishes its encoders in less time.
+- The cost of a compute pass no longer grows with the number of textures and buffers alive on the device.
+
 #### DX12
 
 - The device now keeps compiled shaders by their total size instead of dropping those not used in the last 100 compilations.
