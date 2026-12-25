@@ -63,6 +63,7 @@ use crate::*;
 ///
 /// This resource currently only works on the following backends:
 ///  - Vulkan
+///  - DX12, when shaders are compiled with DXC
 ///
 /// This type is unique to the Rust API of `wgpu`.
 ///

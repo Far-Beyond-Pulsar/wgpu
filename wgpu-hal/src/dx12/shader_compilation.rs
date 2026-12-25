@@ -4,10 +4,14 @@ use std::path::PathBuf;
 
 use crate::auxil::dxgi::result::HResult;
 use crate::auxil::dyn_lib::DynLib;
+use crate::dx12::shader_cache::{CompiledShader, ShaderCacheKey};
 use thiserror::Error;
 use windows::{
     core::{Interface, PCSTR, PCWSTR},
-    Win32::Graphics::Direct3D::{Dxc, Fxc, ID3DBlob, D3D_SHADER_MACRO},
+    Win32::{
+        Graphics::Direct3D::{Dxc, Fxc, ID3DBlob, D3D_SHADER_MACRO},
+        System::Com::CoTaskMemFree,
+    },
 };
 
 pub(super) enum CompilerContainer {
@@ -41,6 +45,42 @@ pub(super) enum GetContainerError {
     #[error("Failed to load {0}: {1}")]
     FailedToLoad(&'static str, libloading::Error),
 }
+
+/// What the device decides about how its shaders are compiled.
+#[derive(Clone, Copy)]
+pub(super) struct Options {
+    debug: bool,
+    avoid_debug_info: bool,
+    native_16_bit_types: bool,
+}
+
+impl Options {
+    pub(super) fn new(device: &super::Device) -> Self {
+        let private_caps = &device.shared.private_caps;
+        Self {
+            debug: private_caps
+                .instance_flags
+                .contains(wgt::InstanceFlags::DEBUG),
+            avoid_debug_info: private_caps.workarounds.avoid_shader_debug_info,
+            native_16_bit_types: device
+                .features
+                .intersects(wgt::Features::SHADER_F16 | wgt::Features::SHADER_I16),
+        }
+    }
+
+    pub(super) fn to_bytes(self) -> [u8; 3] {
+        let Self {
+            debug,
+            avoid_debug_info,
+            native_16_bit_types,
+        } = self;
+        [debug, avoid_debug_info, native_16_bit_types].map(u8::from)
+    }
+}
+
+/// Raise this when the arguments passed to DXC change, or the layout of a saved
+/// [`ShaderCache`](super::shader_cache::ShaderCache), so that older data is not used.
+const PIPELINE_CACHE_VERSION: u32 = 1;
 
 impl CompilerContainer {
     pub(super) fn new_fxc() -> Result<Self, GetContainerError> {
@@ -105,18 +145,49 @@ impl CompilerContainer {
         }
     }
 
+    /// Identifies the compiler, for bytecode that is kept between runs.
+    ///
+    /// `None` if the compiler does not say which build it is.
+    pub(super) fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
+        let compiler = match self {
+            CompilerContainer::Fxc(..) => return None,
+            CompilerContainer::DynamicDxc(CompilerDynamicDxc { compiler, .. })
+            | CompilerContainer::StaticDxc(CompilerStaticDxc { compiler, .. }) => compiler,
+        };
+        let info = compiler.cast::<Dxc::IDxcVersionInfo2>().ok()?;
+
+        let (mut major, mut minor) = (0, 0);
+        unsafe { info.GetVersion(&mut major, &mut minor) }.ok()?;
+
+        let mut commit_count = 0;
+        let mut commit_hash = core::ptr::null_mut();
+        unsafe { info.GetCommitInfo(&mut commit_count, &mut commit_hash) }.ok()?;
+        if commit_hash.is_null() {
+            return None;
+        }
+        let key = ShaderCacheKey::new(&[
+            &PIPELINE_CACHE_VERSION.to_le_bytes(),
+            &major.to_le_bytes(),
+            &minor.to_le_bytes(),
+            &commit_count.to_le_bytes(),
+            unsafe { CStr::from_ptr(commit_hash) }.to_bytes(),
+        ]);
+        unsafe { CoTaskMemFree(Some(commit_hash.cast())) };
+        Some(key.ok()?.truncated())
+    }
+
     pub(super) fn compile(
         &self,
-        device: &super::Device,
+        options: Options,
         source: &str,
         source_name: Option<&CStr>,
         raw_ep: &str,
         stage_bit: wgt::ShaderStages,
         full_stage: &str,
-    ) -> Result<super::CompiledShader, crate::PipelineError> {
+    ) -> Result<CompiledShader, crate::PipelineError> {
         match self {
             CompilerContainer::Fxc(CompilerFxc { fxc }) => compile_fxc(
-                device,
+                options,
                 source,
                 source_name,
                 raw_ep,
@@ -126,7 +197,7 @@ impl CompilerContainer {
             ),
             CompilerContainer::DynamicDxc(CompilerDynamicDxc { compiler, .. })
             | CompilerContainer::StaticDxc(CompilerStaticDxc { compiler, .. }) => compile_dxc(
-                device,
+                options,
                 source,
                 source_name,
                 raw_ep,
@@ -221,22 +292,17 @@ impl FxcLib {
 }
 
 fn compile_fxc(
-    device: &super::Device,
+    options: Options,
     source: &str,
     source_name: Option<&CStr>,
     raw_ep: &str,
     stage_bit: wgt::ShaderStages,
     full_stage: &str,
     fxc: &FxcLib,
-) -> Result<super::CompiledShader, crate::PipelineError> {
+) -> Result<CompiledShader, crate::PipelineError> {
     profiling::scope!("compile_fxc");
     let mut compile_flags = Fxc::D3DCOMPILE_ENABLE_STRICTNESS;
-    if device
-        .shared
-        .private_caps
-        .instance_flags
-        .contains(wgt::InstanceFlags::DEBUG)
-    {
+    if options.debug {
         compile_flags |= Fxc::D3DCOMPILE_DEBUG | Fxc::D3DCOMPILE_SKIP_OPTIMIZATION;
     }
 
@@ -364,14 +430,14 @@ fn as_err_str(blob: &Dxc::IDxcBlobUtf8) -> Result<&str, crate::DeviceError> {
 }
 
 fn compile_dxc(
-    device: &crate::dx12::Device,
+    options: Options,
     source: &str,
     source_name: Option<&CStr>,
     raw_ep: &str,
     stage_bit: wgt::ShaderStages,
     full_stage: &str,
     compiler: &Dxc::IDxcCompiler3,
-) -> Result<crate::dx12::CompiledShader, crate::PipelineError> {
+) -> Result<CompiledShader, crate::PipelineError> {
     profiling::scope!("compile_dxc");
 
     let source_name = source_name
@@ -398,25 +464,12 @@ fn compile_dxc(
         Dxc::DXC_ARG_ENABLE_STRICTNESS,
     ]);
 
-    if device
-        .shared
-        .private_caps
-        .instance_flags
-        .contains(wgt::InstanceFlags::DEBUG)
-        && !device
-            .shared
-            .private_caps
-            .workarounds
-            .avoid_shader_debug_info
-    {
+    if options.debug && !options.avoid_debug_info {
         compile_args.push(Dxc::DXC_ARG_DEBUG);
         compile_args.push(Dxc::DXC_ARG_SKIP_OPTIMIZATIONS);
     }
 
-    if device
-        .features
-        .intersects(wgt::Features::SHADER_F16 | wgt::Features::SHADER_I16)
-    {
+    if options.native_16_bit_types {
         compile_args.push(windows::core::w!("-enable-16bit-types"));
     }
 

@@ -580,6 +580,10 @@ impl super::Adapter {
             | wgt::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
             | wgt::Features::TIMESTAMP_QUERY_INSIDE_PASSES;
         features.set(
+            wgt::Features::PIPELINE_CACHE,
+            compiler_container.pipeline_cache_validation_key().is_some(),
+        );
+        features.set(
             wgt::Features::UNRESTRICTED_BYTES_PER_ROW,
             unrestricted_buffer_texture_copy_pitch_supported,
         );

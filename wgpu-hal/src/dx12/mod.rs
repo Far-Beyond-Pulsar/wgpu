@@ -85,6 +85,7 @@ mod device;
 mod instance;
 mod pipeline_desc;
 mod sampler;
+mod shader_cache;
 mod shader_compilation;
 mod suballocation;
 mod view;
@@ -93,7 +94,6 @@ use alloc::{borrow::ToOwned as _, string::String, sync::Arc, vec::Vec};
 use core::{ffi, fmt, ops::Deref};
 
 use arrayvec::ArrayVec;
-use hashbrown::HashMap;
 use suballocation::Allocator;
 use wgpu_sync::atomic::AtomicU64;
 use wgpu_sync::{Mutex, RwLock};
@@ -472,7 +472,8 @@ pub struct Device {
     null_rtv_handle: descriptor::Handle,
     mem_allocator: Allocator,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
-    shader_cache: Mutex<ShaderCache>,
+    /// The shaders of pipelines created without a [`PipelineCache`].
+    shader_cache: Mutex<shader_cache::ShaderCache>,
     counters: Arc<wgt::HalCounters>,
     limits: wgt::Limits,
 }
@@ -1029,47 +1030,6 @@ pub struct ShaderModule {
 
 impl crate::DynShaderModule for ShaderModule {}
 
-#[derive(Default)]
-pub struct ShaderCache {
-    nr_of_shaders_compiled: u32,
-    entries: HashMap<ShaderCacheKey, ShaderCacheValue>,
-}
-
-#[derive(PartialEq, Eq, Hash)]
-pub(super) struct ShaderCacheKey {
-    source: String,
-    entry_point: String,
-    stage: naga::ShaderStage,
-    shader_model: naga::back::hlsl::ShaderModel,
-}
-
-pub(super) struct ShaderCacheValue {
-    /// This is the value of [`ShaderCache::nr_of_shaders_compiled`]
-    /// at the time the cache entry was last used.
-    last_used: u32,
-    shader: CompiledShader,
-}
-
-/// Owned bytecode, never the compiler's blob: the shader cache shares it across threads, and the
-/// reference count of FXC's `ID3DBlob` is not thread-safe.
-#[derive(Clone)]
-pub(super) struct CompiledShader(Arc<[u8]>);
-
-impl From<&[u8]> for CompiledShader {
-    fn from(bytecode: &[u8]) -> Self {
-        Self(Arc::from(bytecode))
-    }
-}
-
-impl CompiledShader {
-    fn create_native_shader(&self) -> Direct3D12::D3D12_SHADER_BYTECODE {
-        Direct3D12::D3D12_SHADER_BYTECODE {
-            pShaderBytecode: self.0.as_ptr().cast(),
-            BytecodeLength: self.0.len(),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub struct RenderPipeline {
     raw: Direct3D12::ID3D12PipelineState,
@@ -1104,7 +1064,9 @@ pub struct RayTracingPipeline {}
 impl crate::DynRayTracingPipeline for RayTracingPipeline {}
 
 #[derive(Debug)]
-pub struct PipelineCache;
+pub struct PipelineCache {
+    shaders: Mutex<shader_cache::ShaderCache>,
+}
 
 impl crate::DynPipelineCache for PipelineCache {}
 

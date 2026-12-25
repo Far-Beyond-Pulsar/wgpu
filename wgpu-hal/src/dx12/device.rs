@@ -27,8 +27,9 @@ use crate::{
         dxgi::{borrow_optional_interface_temporarily, name::ObjectExt as _, result::HResult as _},
     },
     dx12::{
-        pipeline_desc::RenderPipelineStateStreamDesc, shader_compilation, suballocation, DCompLib,
-        DynamicStorageBufferOffsets, Event, ShaderCacheKey, ShaderCacheValue,
+        pipeline_desc::RenderPipelineStateStreamDesc,
+        shader_cache::{CompiledShader, ShaderCache, ShaderCacheKey},
+        shader_compilation, suballocation, DCompLib, DynamicStorageBufferOffsets, Event,
     },
     AccelerationStructureEntries, TlasInstance,
 };
@@ -285,7 +286,8 @@ impl super::Device {
         naga_stage: naga::ShaderStage,
         fragment_stage: Option<&crate::ProgrammableStage<super::ShaderModule>>,
         multisampled: bool,
-    ) -> Result<super::CompiledShader, crate::PipelineError> {
+        pipeline_cache: Option<&super::PipelineCache>,
+    ) -> Result<CompiledShader, crate::PipelineError> {
         let stage_bit = auxil::map_naga_stage(naga_stage);
 
         let needs_temp_options = stage.zero_initialize_workgroup_memory
@@ -325,7 +327,7 @@ impl super::Device {
             &layout.naga_options
         };
 
-        let key = match &stage.module.source {
+        let (source, entry_point) = match &stage.module.source {
             super::ShaderModuleSource::Naga(naga_shader) => {
                 use naga::back::hlsl;
 
@@ -388,67 +390,44 @@ impl super::Device {
                     "Naga generated shader for {entry_point:?} at {naga_stage:?}:\n{source}"
                 );
 
-                ShaderCacheKey {
-                    source,
-                    entry_point,
-                    stage: naga_stage,
-                    shader_model: naga_options.shader_model,
-                }
+                (Cow::Owned(source), Cow::Owned(entry_point))
             }
-            super::ShaderModuleSource::HlslPassthrough(passthrough) => ShaderCacheKey {
-                source: passthrough.shader.clone(),
-                entry_point: stage.entry_point.to_string(),
-                stage: naga_stage,
-                shader_model: naga_options.shader_model,
-            },
+            super::ShaderModuleSource::HlslPassthrough(passthrough) => (
+                Cow::Borrowed(passthrough.shader.as_str()),
+                Cow::Borrowed(stage.entry_point),
+            ),
             super::ShaderModuleSource::DxilPassthrough(passthrough) => {
                 return Ok(passthrough.shader.as_slice().into())
             }
         };
 
-        {
-            let mut shader_cache = self.shader_cache.lock();
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            if let Some(value) = shader_cache.entries.get_mut(&key) {
-                value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
-            }
-        }
-
-        let source_name = stage.module.raw_name.as_deref();
-
         let full_stage = format!(
             "{}_{}",
             naga::back::hlsl::shader_stage_to_hlsl_str(naga_stage),
-            key.shader_model.to_str()
+            naga_options.shader_model.to_str()
         );
+        let options = shader_compilation::Options::new(self);
+
+        let shader_cache = pipeline_cache.map_or(&self.shader_cache, |cache| &cache.shaders);
+        let key = ShaderCacheKey::new(&[
+            source.as_bytes(),
+            entry_point.as_bytes(),
+            full_stage.as_bytes(),
+            &options.to_bytes(),
+        ])?;
+        if let Some(shader) = shader_cache.lock().get(&key) {
+            return Ok(shader);
+        }
 
         let compiled_shader = self.compiler_container.compile(
-            self,
-            &key.source,
-            source_name,
-            &key.entry_point,
+            options,
+            &source,
+            stage.module.raw_name.as_deref(),
+            &entry_point,
             stage_bit,
             &full_stage,
         )?;
-
-        {
-            let mut shader_cache = self.shader_cache.lock();
-            shader_cache.nr_of_shaders_compiled += 1;
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            let value = ShaderCacheValue {
-                last_used: nr_of_shaders_compiled,
-                shader: compiled_shader.clone(),
-            };
-            shader_cache.entries.insert(key, value);
-
-            // Retain all entries that have been used since we compiled the last 100 shaders.
-            if shader_cache.entries.len() > 200 {
-                shader_cache
-                    .entries
-                    .retain(|_, v| v.last_used >= nr_of_shaders_compiled - 100);
-            }
-        }
+        shader_cache.lock().insert(key, compiled_shader.clone());
 
         Ok(compiled_shader)
     }
@@ -2051,6 +2030,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Fragment,
                     None,
                     1 < desc.multisample.count,
+                    desc.cache,
                 )?)
             }
             None => None,
@@ -2165,6 +2145,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Vertex,
                     desc.fragment_stage.as_ref(),
                     1 < desc.multisample.count,
+                    desc.cache,
                 )?);
 
                 for (i, (stride, vbuf)) in vertex_strides.iter_mut().zip(vertex_buffers).enumerate()
@@ -2239,6 +2220,7 @@ impl crate::Device for super::Device {
                         naga::ShaderStage::Task,
                         desc.fragment_stage.as_ref(),
                         1 < desc.multisample.count,
+                        desc.cache,
                     )?)
                 } else {
                     None
@@ -2255,6 +2237,7 @@ impl crate::Device for super::Device {
                     naga::ShaderStage::Mesh,
                     desc.fragment_stage.as_ref(),
                     1 < desc.multisample.count,
+                    desc.cache,
                 )?);
                 stream_desc.task_shader = task_shader;
                 stream_desc.mesh_shader = blob_ms.as_ref().unwrap().create_native_shader();
@@ -2313,6 +2296,7 @@ impl crate::Device for super::Device {
             naga::ShaderStage::Compute,
             None,
             false,
+            desc.cache,
         )?;
 
         let pair = {
@@ -2377,9 +2361,18 @@ impl crate::Device for super::Device {
 
     unsafe fn create_pipeline_cache(
         &self,
-        _desc: &crate::PipelineCacheDescriptor<'_>,
+        desc: &crate::PipelineCacheDescriptor<'_>,
     ) -> Result<super::PipelineCache, crate::PipelineCacheError> {
-        Ok(super::PipelineCache)
+        let shaders = desc.data.map(ShaderCache::from_bytes).unwrap_or_default();
+        Ok(super::PipelineCache {
+            shaders: Mutex::new(shaders),
+        })
+    }
+    fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
+        self.compiler_container.pipeline_cache_validation_key()
+    }
+    unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
+        Some(cache.shaders.lock().to_bytes())
     }
     unsafe fn destroy_pipeline_cache(&self, _: super::PipelineCache) {}
 
