@@ -495,7 +495,7 @@ pub(crate) struct BlasBuild {
 #[derive(Debug, Clone)]
 pub(crate) struct TlasBuild {
     pub tlas: Arc<Tlas>,
-    pub dependencies: Vec<Arc<Blas>>,
+    pub dependencies: Arc<Vec<Arc<Blas>>>,
     pub max_intersection_idx: Option<u32>,
     pub required_intersection_types: Vec<resource::TlasIntersectionType>,
     pub kind: AsBuildKind<u32>,

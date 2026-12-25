@@ -3913,7 +3913,8 @@ pub struct Tlas {
     pub(crate) last_build_instance_count: Mutex<Option<u32>>,
     /// Set by [`Tlas::request_rebuild`]; taken by the next recorded build.
     pub(crate) rebuild_requested: AtomicBool,
-    pub(crate) dependencies: RwLock<Vec<Arc<Blas>>>,
+    /// HELIO PATCH: shared, so a submission that reads the TLAS keeps the list it reads.
+    pub(crate) dependencies: RwLock<Arc<Vec<Arc<Blas>>>>,
     pub(crate) max_intersection_index: RwLock<Option<u32>>,
     /// The `label` from the descriptor used to create the resource.
     pub(crate) label: String,
@@ -3975,7 +3976,7 @@ impl Tlas {
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
             last_build_instance_count: Mutex::new(rank::TLAS_LAST_BUILD, None),
             rebuild_requested: AtomicBool::new(false),
-            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
+            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Arc::default()),
             device,
             max_intersection_index: RwLock::new(rank::TLAS_MAX_INTERSECTION_IDX, None),
             required_intersection_types: RwLock::new(
