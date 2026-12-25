@@ -17,6 +17,7 @@ mod as_create;
 mod as_update;
 mod as_use_after_free;
 mod limits;
+mod opacity_micromap;
 mod pipelines;
 mod scene;
 mod shader;
@@ -29,6 +30,7 @@ pub fn all_tests(tests: &mut Vec<wgpu_test::GpuTestInitializer>) {
     as_update::all_tests(tests);
     as_use_after_free::all_tests(tests);
     limits::all_tests(tests);
+    opacity_micromap::all_tests(tests);
     scene::all_tests(tests);
     shader::all_tests(tests);
     pipelines::all_tests(tests);

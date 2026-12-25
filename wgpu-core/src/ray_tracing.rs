@@ -26,6 +26,7 @@ use crate::command::serde_object_reference_struct;
 use crate::{
     command::{ArcReferences, EncoderStateError, ReferenceType},
     device::{DeviceError, MissingFeatures},
+    opacity_micromap::CreateBlasOpacityError,
     resource::{
         self, Blas, BlasCompactCallback, BlasPrepareCompactResult, Buffer, DestroyedResourceError,
         InvalidResourceError, MissingBufferUsageError, ResourceErrorIdent, Tlas,
@@ -54,6 +55,8 @@ pub enum CreateBlasError {
         "Update mode `PreferUpdate` requires the flag `AccelerationStructureFlags::ALLOW_UPDATE`"
     )]
     PreferUpdateWithoutAllowUpdate,
+    #[error(transparent)]
+    Opacity(#[from] CreateBlasOpacityError),
 }
 
 impl WebGpuError for CreateBlasError {
@@ -61,6 +64,7 @@ impl WebGpuError for CreateBlasError {
         match self {
             Self::Device(e) => e.webgpu_error_type(),
             Self::MissingFeatures(e) => e.webgpu_error_type(),
+            Self::Opacity(e) => e.webgpu_error_type(),
             Self::MissingIndexData
             | Self::InvalidVertexFormat(..)
             | Self::TooManyGeometries(..)
@@ -181,6 +185,9 @@ pub enum BuildAccelerationStructureError {
     #[error("Blas {0:?} build index count is greater than creation count (needs to be less than or equal to), creation: {1:?}, build: {2:?}")]
     IncompatibleBlasIndexCount(ResourceErrorIdent, u32, u32),
 
+    #[error("Blas {0:?} has opacity for {2} triangles in geometry {1}, so a build must have as many, but it has {3}")]
+    BlasOpacityTriangleCount(ResourceErrorIdent, usize, u32, u32),
+
     #[error("Blas {0:?} index formats are different, creation format: {1:?}, provided: {2:?}")]
     DifferentBlasIndexFormats(ResourceErrorIdent, Option<IndexFormat>, Option<IndexFormat>),
 
@@ -253,6 +260,7 @@ impl WebGpuError for BuildAccelerationStructureError {
             | Self::VertexStrideUnaligned(..)
             | Self::BlasIndexCountProvidedMismatch(..)
             | Self::IncompatibleBlasIndexCount(..)
+            | Self::BlasOpacityTriangleCount(..)
             | Self::DifferentBlasIndexFormats(..)
             | Self::CompactedBlas(..)
             | Self::MissingIndexBuffer(..)

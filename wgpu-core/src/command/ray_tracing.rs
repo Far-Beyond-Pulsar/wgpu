@@ -21,6 +21,7 @@ use crate::{
     command::{ArcCommand, ArcReferences, CommandBufferMutable},
     device::queue::TempResource,
     init_tracker::MemoryInitKind,
+    opacity_micromap::{self, BlasOpacity, MicromapBuild},
     ray_tracing::{
         ArcBlasAabbGeometry, ArcBlasBuildEntry, ArcBlasGeometries, ArcBlasTriangleGeometry,
         ArcTlasPackage, BlasBuildEntry, BlasGeometries, BuildAccelerationStructureError,
@@ -37,6 +38,12 @@ use crate::{lock::RwLockWriteGuard, resource::RawResourceAccess};
 struct BlasStore<'a> {
     blas: Arc<Blas>,
     entries: hal::AccelerationStructureEntries<'a, dyn hal::DynBuffer>,
+    opacity: Vec<
+        Option<
+            hal::AccelerationStructureOpacity<'a, dyn hal::DynBuffer, dyn hal::DynOpacityMicromap>,
+        >,
+    >,
+    micromap_builds: Vec<MicromapBuild<'a>>,
     mode: hal::AccelerationStructureBuildMode,
     scratch_buffer_offset: u64,
 }
@@ -244,6 +251,9 @@ pub(crate) fn build_acceleration_structures(
         state.tracker.tlas_s.insert_single(tlas.clone());
 
         let first_byte_index = instance_buffer_staging_source.len();
+        instance_buffer_staging_source.reserve(
+            package.instances.len() * state.device.alignments.raw_tlas_instance_size as usize,
+        );
 
         let mut dependencies = Vec::new();
         let mut seen_dependencies = FastHashSet::<TrackerIndex>::default();
@@ -450,6 +460,7 @@ pub(crate) fn build_acceleration_structures(
     {
         tlas_descriptors.push(hal::BuildAccelerationStructureDescriptor {
             entries,
+            opacity: &[],
             mode,
             flags: tlas.flags,
             // An update is done in place.
@@ -477,12 +488,19 @@ pub(crate) fn build_acceleration_structures(
         )?);
     }
 
+    let micromap_descriptors = blas_storage
+        .iter()
+        .flat_map(|storage| &storage.micromap_builds)
+        .map(|build| build.to_hal(scratch_buffer.raw()))
+        .collect::<Vec<_>>();
+
     build_blas(
         *raw_encoder,
         blas_present,
         tlas_present,
         input_barriers,
         &descriptors,
+        &micromap_descriptors,
         scratch_buffer_barrier,
         blas_s_compactable,
     );
@@ -899,6 +917,18 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                         _ => {}
                     }
 
+                    if let Some(opacity) = &blas.opacity {
+                        let build = opacity_micromap::triangle_count(&mesh.size);
+                        if let Some(created) = opacity.triangle_count(i).filter(|&c| c != build) {
+                            return Err(BuildAccelerationStructureError::BlasOpacityTriangleCount(
+                                blas.error_ident(),
+                                i,
+                                created,
+                                build,
+                            ));
+                        }
+                    }
+
                     if size_desc.index_format != mesh.size.index_format {
                         return Err(BuildAccelerationStructureError::DifferentBlasIndexFormats(
                             blas.error_ident(),
@@ -1136,15 +1166,34 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                 }
 
                 {
-                    let scratch_buffer_offset = *scratch_buffer_blas_size;
-                    *scratch_buffer_blas_size = scratch_buffer_blas_size.saturating_add(align_to(
-                        scratch_size,
-                        u64::from(state.device.alignments.ray_tracing_scratch_buffer_alignment),
-                    ));
+                    let mut reserve_scratch = |size| {
+                        let offset = *scratch_buffer_blas_size;
+                        *scratch_buffer_blas_size =
+                            scratch_buffer_blas_size.saturating_add(align_to(
+                                size,
+                                u64::from(
+                                    state.device.alignments.ray_tracing_scratch_buffer_alignment,
+                                ),
+                            ));
+                        offset
+                    };
+                    let scratch_buffer_offset = reserve_scratch(scratch_size);
+                    let mut opacity = blas
+                        .opacity
+                        .as_ref()
+                        .map(BlasOpacity::to_hal)
+                        .unwrap_or_default();
+                    opacity.truncate(triangle_entries.len());
 
                     blas_storage.push(BlasStore {
                         blas: blas.clone(),
                         entries: hal::AccelerationStructureEntries::Triangles(triangle_entries),
+                        opacity,
+                        micromap_builds: blas
+                            .opacity
+                            .as_ref()
+                            .map(|opacity| opacity.builds(reserve_scratch))
+                            .unwrap_or_default(),
                         mode,
                         scratch_buffer_offset,
                     });
@@ -1275,6 +1324,8 @@ fn iter_blas<'snatch_guard: 'buffers, 'buffers>(
                     blas_storage.push(BlasStore {
                         blas: blas.clone(),
                         entries: hal::AccelerationStructureEntries::AABBs(aabb_entries),
+                        opacity: Vec::new(),
+                        micromap_builds: Vec::new(),
                         mode,
                         scratch_buffer_offset,
                     });
@@ -1407,12 +1458,15 @@ fn map_blas<'a>(
         'a,
         dyn hal::DynBuffer,
         dyn hal::DynAccelerationStructure,
+        dyn hal::DynOpacityMicromap,
     >,
     BuildAccelerationStructureError,
 > {
     let BlasStore {
         blas,
         entries,
+        opacity,
+        micromap_builds: _,
         mode,
         scratch_buffer_offset,
     } = storage;
@@ -1433,6 +1487,7 @@ fn map_blas<'a>(
     }
     Ok(hal::BuildAccelerationStructureDescriptor {
         entries,
+        opacity,
         mode: *mode,
         flags: blas.flags,
         // An update is done in place.
@@ -1452,6 +1507,12 @@ fn build_blas<'a>(
         'a,
         dyn hal::DynBuffer,
         dyn hal::DynAccelerationStructure,
+        dyn hal::DynOpacityMicromap,
+    >],
+    micromap_descriptors: &[hal::BuildOpacityMicromapDescriptor<
+        '_,
+        dyn hal::DynBuffer,
+        dyn hal::DynOpacityMicromap,
     >],
     scratch_buffer_barrier: hal::BufferBarrier<dyn hal::DynBuffer>,
     blas_s_for_compaction: Vec<(
@@ -1472,6 +1533,9 @@ fn build_blas<'a>(
                 },
             });
 
+            if !micromap_descriptors.is_empty() {
+                cmd_buf_raw.build_opacity_micromaps(micromap_descriptors);
+            }
             cmd_buf_raw.build_acceleration_structures(blas_descriptors);
         }
     }

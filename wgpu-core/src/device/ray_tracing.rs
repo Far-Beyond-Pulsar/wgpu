@@ -17,6 +17,7 @@ use crate::{
     hal_label,
     lock::RwLock,
     lock::{rank, Mutex},
+    opacity_micromap::BlasOpacity,
     ray_tracing::{CreateBlasError, CreateTlasError},
     resource,
     resource::{BlasCompactState, TrackingData},
@@ -37,11 +38,12 @@ impl Device {
         self: &Arc<Self>,
         blas_desc: &resource::BlasDescriptor,
         sizes: wgt::BlasGeometrySizeDescriptors,
+        opacity: &[Option<wgt::BlasTriangleOpacity<'_>>],
     ) -> (Arc<resource::Blas>, Option<CreateBlasError>) {
         #[cfg(feature = "trace")]
         let trace_sizes = sizes.clone();
 
-        let (blas, error) = match self.create_blas_inner(blas_desc, sizes) {
+        let (blas, error) = match self.create_blas_inner(blas_desc, sizes, opacity) {
             Ok(blas) => (blas, None),
             Err(err) => (resource::Blas::invalid(self.clone(), blas_desc), Some(err)),
         };
@@ -62,6 +64,7 @@ impl Device {
         self: &Arc<Self>,
         blas_desc: &resource::BlasDescriptor,
         sizes: wgt::BlasGeometrySizeDescriptors,
+        opacity: &[Option<wgt::BlasTriangleOpacity<'_>>],
     ) -> Result<Arc<resource::Blas>, CreateBlasError> {
         self.check_is_valid()?;
         self.require_acceleration_structures()?;
@@ -80,6 +83,14 @@ impl Device {
         {
             return Err(CreateBlasError::PreferUpdateWithoutAllowUpdate);
         }
+
+        let opacity = BlasOpacity::new(
+            self,
+            blas_desc.label.as_deref(),
+            blas_desc.flags,
+            &sizes,
+            opacity,
+        )?;
 
         let size_info = match &sizes {
             wgt::BlasGeometrySizeDescriptors::Triangles { descriptors } => {
@@ -153,6 +164,10 @@ impl Device {
                     self.raw().get_acceleration_structure_build_sizes(
                         &hal::GetAccelerationStructureBuildSizesDescriptor {
                             entries: &hal::AccelerationStructureEntries::Triangles(entries),
+                            opacity: &opacity
+                                .as_ref()
+                                .map(BlasOpacity::to_hal)
+                                .unwrap_or_default(),
                             flags: blas_desc.flags,
                         },
                     )
@@ -190,6 +205,7 @@ impl Device {
                     self.raw().get_acceleration_structure_build_sizes(
                         &hal::GetAccelerationStructureBuildSizesDescriptor {
                             entries: &hal::AccelerationStructureEntries::AABBs(entries),
+                            opacity: &[],
                             flags: blas_desc.flags,
                         },
                     )
@@ -255,6 +271,11 @@ impl Device {
             tracking_data: TrackingData::new(self.tracker_indices.blas_s.clone()),
             compaction_buffer,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Idle),
+            opacity_micromaps: opacity
+                .as_ref()
+                .map(BlasOpacity::micromaps)
+                .unwrap_or_default(),
+            opacity,
         }))
     }
 
@@ -327,6 +348,7 @@ impl Device {
                             count: desc.max_instances,
                         },
                     ),
+                    opacity: &[],
                     flags: desc.flags,
                 },
             )

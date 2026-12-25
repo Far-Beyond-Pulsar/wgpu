@@ -277,8 +277,16 @@ impl crate::CommandEncoder for CommandBuffer {
         descriptors: T,
     ) where
         Api: 'a,
-        T: IntoIterator<Item = crate::BuildAccelerationStructureDescriptor<'a, Buffer, Resource>>,
+        T: IntoIterator<
+            Item = crate::BuildAccelerationStructureDescriptor<'a, Buffer, Resource, Resource>,
+        >,
     {
+    }
+
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        _descriptors: &[crate::BuildOpacityMicromapDescriptor<'_, Buffer, Resource>],
+    ) {
     }
 
     unsafe fn place_acceleration_structure_barrier(

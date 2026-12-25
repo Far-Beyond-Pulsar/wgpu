@@ -25,6 +25,14 @@ pub use wgt::AABB_GEOMETRY_MIN_STRIDE;
 pub type BlasGeometrySizeDescriptors = wgt::BlasGeometrySizeDescriptors;
 static_assertions::assert_impl_all!(BlasGeometrySizeDescriptors: Send, Sync);
 
+/// The opacity micromap of a triangle geometry ([`Device::create_blas_with_opacity`]).
+///
+/// [`Device::create_blas_with_opacity`]: crate::Device::create_blas_with_opacity
+pub use wgt::BlasTriangleOpacity;
+pub use wgt::{
+    OpacityMicromapFormat, OpacityMicromapTriangle, MAX_OPACITY_MICROMAP_SUBDIVISION_LEVEL,
+};
+
 /// Flags for an acceleration structure.
 pub type AccelerationStructureFlags = wgt::AccelerationStructureFlags;
 static_assertions::assert_impl_all!(AccelerationStructureFlags: Send, Sync);

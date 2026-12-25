@@ -199,6 +199,7 @@ pub trait DeviceInterface: CommonTraits {
         &self,
         desc: &crate::CreateBlasDescriptor<'_>,
         sizes: crate::BlasGeometrySizeDescriptors,
+        opacity: &[Option<crate::BlasTriangleOpacity<'_>>],
     ) -> (Option<u64>, DispatchBlas);
     fn create_tlas(&self, desc: &crate::CreateTlasDescriptor<'_>) -> DispatchTlas;
     fn create_sampler(&self, desc: &crate::SamplerDescriptor<'_>) -> DispatchSampler;

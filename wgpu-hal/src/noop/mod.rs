@@ -51,6 +51,7 @@ impl crate::Api for Api {
     type QuerySet = Resource;
     type Fence = Fence;
     type AccelerationStructure = Resource;
+    type OpacityMicromap = Resource;
     type PipelineCache = Resource;
 
     type BindGroupLayout = Resource;
@@ -75,6 +76,7 @@ impl crate::ComputePipeline for Resource {
     }
 }
 impl crate::DynFence for Fence {}
+impl crate::DynOpacityMicromap for Resource {}
 impl crate::DynPipelineCache for Resource {}
 impl crate::DynPipelineLayout for Resource {}
 impl crate::DynQuerySet for Resource {}
@@ -468,7 +470,7 @@ impl crate::Device for Context {
     }
     unsafe fn get_acceleration_structure_build_sizes<'a>(
         &self,
-        _desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, Buffer>,
+        _desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, Buffer, Resource>,
     ) -> crate::AccelerationStructureBuildSizes {
         Default::default()
     }
@@ -479,6 +481,20 @@ impl crate::Device for Context {
         Default::default()
     }
     unsafe fn destroy_acceleration_structure(&self, _acceleration_structure: Resource) {}
+
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        _usage: &[crate::OpacityMicromapUsage],
+    ) -> crate::OpacityMicromapBuildSizes {
+        Default::default()
+    }
+    unsafe fn create_opacity_micromap(
+        &self,
+        _desc: &crate::OpacityMicromapDescriptor,
+    ) -> DeviceResult<Resource> {
+        Ok(Resource)
+    }
+    unsafe fn destroy_opacity_micromap(&self, _micromap: Resource) {}
 
     fn tlas_instance_to_bytes(&self, instance: TlasInstance, to_extend: &mut Vec<u8>) {}
 

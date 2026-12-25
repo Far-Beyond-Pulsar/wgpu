@@ -24,9 +24,9 @@ use wgt::WasmNotSendSync;
 
 use crate::{
     AccelerationStructureAABBs, AccelerationStructureEntries, AccelerationStructureInstances,
-    AccelerationStructureTriangleIndices, AccelerationStructureTriangleTransform,
-    AccelerationStructureTriangles, BufferBinding, ExternalTextureBinding, ProgrammableStage,
-    TextureBinding,
+    AccelerationStructureOpacity, AccelerationStructureTriangleIndices,
+    AccelerationStructureTriangleTransform, AccelerationStructureTriangles, BufferBinding,
+    ExternalTextureBinding, ProgrammableStage, TextureBinding,
 };
 
 /// Base trait for all resources, allows downcasting via [`Any`].
@@ -103,6 +103,7 @@ pub trait DynBindGroupLayout: DynResource + fmt::Debug {}
 pub trait DynBuffer: DynResource + fmt::Debug {}
 pub trait DynCommandBuffer: DynResource + fmt::Debug {}
 pub trait DynFence: DynResource + fmt::Debug {}
+pub trait DynOpacityMicromap: DynResource + fmt::Debug {}
 pub trait DynPipelineCache: DynResource + fmt::Debug {}
 pub trait DynPipelineLayout: DynResource + fmt::Debug {}
 pub trait DynQuerySet: DynResource + fmt::Debug {}
@@ -153,6 +154,19 @@ impl<'a> ProgrammableStage<'a, dyn DynShaderModule> {
             entry_point: self.entry_point,
             constants: self.constants,
             zero_initialize_workgroup_memory: self.zero_initialize_workgroup_memory,
+        }
+    }
+}
+
+impl<'a> AccelerationStructureOpacity<'a, dyn DynBuffer, dyn DynOpacityMicromap> {
+    fn expect_downcast<B: DynBuffer, O: DynOpacityMicromap>(
+        &self,
+    ) -> AccelerationStructureOpacity<'a, B, O> {
+        AccelerationStructureOpacity {
+            usage: self.usage,
+            micromap: self.micromap.map(|m| m.expect_downcast_ref()),
+            indices: self.indices.expect_downcast_ref(),
+            indices_offset: self.indices_offset,
         }
     }
 }

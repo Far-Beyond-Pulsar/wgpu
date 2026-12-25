@@ -79,6 +79,7 @@ mod init_tracker;
 pub mod instance;
 pub mod limits;
 mod lock;
+pub mod opacity_micromap;
 pub mod pipeline;
 mod pipeline_cache;
 mod pool;

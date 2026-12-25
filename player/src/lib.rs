@@ -454,7 +454,7 @@ impl Player {
                 panic!("Error recorded in trace: {error}");
             }
             Action::CreateBlas { id, desc, sizes } => {
-                let (blas, _error) = device.create_blas(&desc, sizes);
+                let (blas, _error) = device.create_blas(&desc, sizes, &[]);
                 self.blas_s.insert(id, blas);
             }
             Action::DropBlas(id) => {
