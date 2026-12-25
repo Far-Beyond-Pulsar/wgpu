@@ -54,6 +54,10 @@ Bottom level categories:
 
 - `Features::PIPELINE_CACHE` is now supported when shaders are compiled with DXC. The cache holds the compiled bytecode, so shaders found in it are not compiled again.
 
+#### Vulkan
+
+- The fields of `wgpu_hal::vulkan::PhysicalDeviceFeatures` are public, so that the callback of `Adapter::open_with_callback` can enable features for a library that records on the same device.
+
 ### Performance
 
 #### DX12
