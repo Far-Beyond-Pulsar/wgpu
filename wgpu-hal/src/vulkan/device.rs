@@ -16,6 +16,15 @@ use super::{conv, descriptor::DescriptorCounts, RawTlasInstance};
 use crate::TlasInstance;
 
 impl super::DeviceShared {
+    pub(super) fn opacity_micromap_functions(
+        &self,
+    ) -> &super::OpacityMicromapDeviceExtensionFunctions {
+        self.extension_fns
+            .opacity_micromap
+            .as_ref()
+            .expect("Feature `EXPERIMENTAL_OPACITY_MICROMAP` not enabled")
+    }
+
     /// Set the name of `object` to `name`.
     ///
     /// If `name` contains an interior null byte, then the name set will be truncated to that byte.
@@ -300,6 +309,82 @@ impl MemoryProperties {
 }
 
 impl super::Device {
+    /// Creates the buffer that holds an acceleration structure or a micromap.
+    unsafe fn create_structure_buffer(
+        &self,
+        size: wgt::BufferAddress,
+        usage: vk::BufferUsageFlags,
+        label: Option<&str>,
+        unlabeled: &str,
+        pool: super::MemoryPool,
+    ) -> Result<(vk::Buffer, super::MemoryAllocation), crate::DeviceError> {
+        let vk_info = vk::BufferCreateInfo::default()
+            .size(size)
+            .usage(usage | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+
+        unsafe {
+            let raw = self
+                .shared
+                .raw
+                .create_buffer(&vk_info, None)
+                .map_err(super::map_host_device_oom_and_ioca_err)?;
+
+            let requirements = self.shared.raw.get_buffer_memory_requirements(raw);
+
+            self.error_if_would_oom_on_resource_allocation(
+                gpu_allocator::MemoryLocation::GpuOnly,
+                &requirements,
+            )
+            .inspect_err(|_| {
+                self.shared.raw.destroy_buffer(raw, None);
+            })?;
+
+            let allocation = self
+                .mem_allocator
+                .allocate(
+                    pool,
+                    &gpu_allocator::vulkan::AllocationCreateDesc {
+                        name: &wgt::allocation_owner::allocation_name(label.unwrap_or(unlabeled)),
+                        requirements,
+                        location: gpu_allocator::MemoryLocation::GpuOnly,
+                        linear: true, // Buffers are always linear
+                        allocation_scheme:
+                            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
+                    },
+                )
+                .inspect_err(|_| {
+                    self.shared.raw.destroy_buffer(raw, None);
+                })?;
+
+            if let Err(error) =
+                self.shared
+                    .raw
+                    .bind_buffer_memory(raw, allocation.memory(), allocation.offset())
+            {
+                self.destroy_structure_buffer(raw, allocation);
+                return Err(super::map_host_device_oom_and_ioca_err(error));
+            }
+
+            if let Some(label) = label {
+                self.shared.set_object_name(raw, label);
+            }
+
+            Ok((raw, allocation))
+        }
+    }
+
+    unsafe fn destroy_structure_buffer(
+        &self,
+        buffer: vk::Buffer,
+        allocation: super::MemoryAllocation,
+    ) {
+        unsafe { self.shared.raw.destroy_buffer(buffer, None) };
+        if let Err(err) = self.mem_allocator.free(allocation) {
+            log::warn!("Failed to free the memory of an acceleration structure or micromap: {err}");
+        }
+    }
+
     /// # Safety
     ///
     /// - `vk_image` must be created respecting `desc`
@@ -1069,6 +1154,13 @@ impl crate::Device for super::Device {
             // `vkCmdTraceRaysIndirectKHR` takes the address of the indirect buffer.
             usage |= vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS;
         }
+        if desc
+            .usage
+            .contains(wgt::BufferUses::BOTTOM_LEVEL_ACCELERATION_STRUCTURE_INPUT)
+            && self.shared.extension_fns.opacity_micromap.is_some()
+        {
+            usage |= vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT;
+        }
         let vk_info = vk::BufferCreateInfo::default()
             .size(desc.size)
             .usage(usage)
@@ -1108,6 +1200,12 @@ impl crate::Device for super::Device {
             requirements.alignment = requirements
                 .alignment
                 .max(self.shared.private_caps.scratch_buffer_alignment as u64);
+        }
+
+        if usage.contains(vk::BufferUsageFlags::MICROMAP_BUILD_INPUT_READ_ONLY_EXT) {
+            requirements.alignment = requirements
+                .alignment
+                .max(crate::OPACITY_MICROMAP_INPUT_ALIGNMENT);
         }
 
         if desc
@@ -2602,8 +2700,15 @@ impl crate::Device for super::Device {
             groups.push(raw_hit);
         }
 
+        let flags = if self.shared.extension_fns.opacity_micromap.is_some() {
+            vk::PipelineCreateFlags::RAY_TRACING_OPACITY_MICROMAP_EXT
+        } else {
+            vk::PipelineCreateFlags::empty()
+        };
+
         let create_infos = [{
             vk::RayTracingPipelineCreateInfoKHR::default()
+                .flags(flags)
                 .layout(desc.layout.raw)
                 .max_pipeline_ray_recursion_depth(desc.max_recursion_depth)
                 .stages(&stages)
@@ -2859,7 +2964,11 @@ impl crate::Device for super::Device {
 
     unsafe fn get_acceleration_structure_build_sizes<'a>(
         &self,
-        desc: &crate::GetAccelerationStructureBuildSizesDescriptor<'a, super::Buffer>,
+        desc: &crate::GetAccelerationStructureBuildSizesDescriptor<
+            'a,
+            super::Buffer,
+            super::OpacityMicromap,
+        >,
     ) -> crate::AccelerationStructureBuildSizes {
         const CAPACITY: usize = 8;
 
@@ -2869,6 +2978,10 @@ impl crate::Device for super::Device {
             .ray_tracing
             .as_ref()
             .expect("Feature `RAY_TRACING` not enabled");
+
+        let usages = conv::map_acceleration_structure_opacity_usages(desc.opacity);
+        let mut opacity = conv::map_acceleration_structure_opacity(desc.opacity, &usages, |_| 0);
+        let mut opacity = opacity.iter_mut();
 
         let (geometries, primitive_counts) = match *desc.entries {
             crate::AccelerationStructureEntries::Instances(ref instances) => {
@@ -2939,6 +3052,9 @@ impl crate::Device for super::Device {
                     } else {
                         triangles.vertex_count / 3
                     };
+                    if let Some(opacity) = opacity.next().and_then(Option::as_mut) {
+                        triangle_data = triangle_data.push_next(opacity);
+                    }
 
                     let geometry = vk::AccelerationStructureGeometryKHR::default()
                         .geometry_type(vk::GeometryTypeKHR::TRIANGLES)
@@ -3039,83 +3155,38 @@ impl crate::Device for super::Device {
             .as_ref()
             .expect("Feature `RAY_TRACING` not enabled");
 
-        let vk_buffer_info = vk::BufferCreateInfo::default()
-            .size(desc.size)
-            .usage(
-                vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR
-                    | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS,
-            )
-            .sharing_mode(vk::SharingMode::EXCLUSIVE);
+        let pool = if desc.allow_compaction {
+            super::MemoryPool::Transient
+        } else {
+            super::MemoryPool::General
+        };
+        let (raw_buffer, allocation) = unsafe {
+            self.create_structure_buffer(
+                desc.size,
+                vk::BufferUsageFlags::ACCELERATION_STRUCTURE_STORAGE_KHR,
+                desc.label,
+                "Unlabeled acceleration structure buffer",
+                pool,
+            )?
+        };
 
         unsafe {
-            let raw_buffer = self
-                .shared
-                .raw
-                .create_buffer(&vk_buffer_info, None)
-                .map_err(super::map_host_device_oom_and_ioca_err)?;
-
-            let requirements = self.shared.raw.get_buffer_memory_requirements(raw_buffer);
-
-            self.error_if_would_oom_on_resource_allocation(
-                gpu_allocator::MemoryLocation::GpuOnly,
-                &requirements,
-            )
-            .inspect_err(|_| {
-                self.shared.raw.destroy_buffer(raw_buffer, None);
-            })?;
-
-            let name = wgt::allocation_owner::allocation_name(
-                desc.label
-                    .unwrap_or("Unlabeled acceleration structure buffer"),
-            );
-
-            let pool = if desc.allow_compaction {
-                super::MemoryPool::Transient
-            } else {
-                super::MemoryPool::General
-            };
-            let allocation = self
-                .mem_allocator
-                .allocate(
-                    pool,
-                    &gpu_allocator::vulkan::AllocationCreateDesc {
-                        name: &name,
-                        requirements,
-                        location: gpu_allocator::MemoryLocation::GpuOnly,
-                        linear: true, // Buffers are always linear
-                        allocation_scheme:
-                            gpu_allocator::vulkan::AllocationScheme::GpuAllocatorManaged,
-                    },
-                )
-                .inspect_err(|_| {
-                    self.shared.raw.destroy_buffer(raw_buffer, None);
-                })?;
-
-            self.shared
-                .raw
-                .bind_buffer_memory(raw_buffer, allocation.memory(), allocation.offset())
-                .map_err(super::map_host_device_oom_and_ioca_err)
-                .inspect_err(|_| {
-                    self.shared.raw.destroy_buffer(raw_buffer, None);
-                })?;
-
-            if let Some(label) = desc.label {
-                self.shared.set_object_name(raw_buffer, label);
-            }
-
             let vk_info = vk::AccelerationStructureCreateInfoKHR::default()
                 .buffer(raw_buffer)
                 .offset(0)
                 .size(desc.size)
                 .ty(conv::map_acceleration_structure_format(desc.format));
 
-            let raw_acceleration_structure = ray_tracing_functions
+            let raw_acceleration_structure = match ray_tracing_functions
                 .acceleration_structure
                 .create_acceleration_structure(&vk_info, None)
-                .map_err(super::map_host_oom_and_ioca_err)
-                .inspect_err(|_| {
-                    self.shared.raw.destroy_buffer(raw_buffer, None);
-                })?;
+            {
+                Ok(raw) => raw,
+                Err(error) => {
+                    self.destroy_structure_buffer(raw_buffer, allocation);
+                    return Err(super::map_host_oom_and_ioca_err(error));
+                }
+            };
 
             if let Some(label) = desc.label {
                 self.shared
@@ -3127,18 +3198,16 @@ impl crate::Device for super::Device {
                     .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
                     .query_count(1);
 
-                let raw = self
-                    .shared
-                    .raw
-                    .create_query_pool(&vk_info, None)
-                    .map_err(super::map_host_device_oom_err)
-                    .inspect_err(|_| {
+                match self.shared.raw.create_query_pool(&vk_info, None) {
+                    Ok(raw) => Some(raw),
+                    Err(error) => {
                         ray_tracing_functions
                             .acceleration_structure
                             .destroy_acceleration_structure(raw_acceleration_structure, None);
-                        self.shared.raw.destroy_buffer(raw_buffer, None);
-                    })?;
-                Some(raw)
+                        self.destroy_structure_buffer(raw_buffer, allocation);
+                        return Err(super::map_host_device_oom_err(error));
+                    }
+                }
             } else {
                 None
             };
@@ -3149,6 +3218,95 @@ impl crate::Device for super::Device {
                 allocation,
                 compacted_size_query: pool,
             })
+        }
+    }
+
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        usage: &[crate::OpacityMicromapUsage],
+    ) -> crate::OpacityMicromapBuildSizes {
+        let usage = conv::map_opacity_micromap_usages(usage);
+        let info = vk::MicromapBuildInfoEXT::default()
+            .ty(vk::MicromapTypeEXT::OPACITY_MICROMAP)
+            .flags(vk::BuildMicromapFlagsEXT::PREFER_FAST_TRACE)
+            .usage_counts(&usage);
+        let mut sizes = vk::MicromapBuildSizesInfoEXT::default();
+        unsafe {
+            (self
+                .shared
+                .opacity_micromap_functions()
+                .opacity_micromap
+                .fp()
+                .get_micromap_build_sizes_ext)(
+                self.shared.raw.handle(),
+                vk::AccelerationStructureBuildTypeKHR::DEVICE,
+                &info,
+                &mut sizes,
+            )
+        };
+        crate::OpacityMicromapBuildSizes {
+            micromap_size: sizes.micromap_size,
+            build_scratch_size: sizes.build_scratch_size,
+        }
+    }
+
+    unsafe fn create_opacity_micromap(
+        &self,
+        desc: &crate::OpacityMicromapDescriptor,
+    ) -> Result<super::OpacityMicromap, crate::DeviceError> {
+        let (buffer, allocation) = unsafe {
+            self.create_structure_buffer(
+                desc.size,
+                vk::BufferUsageFlags::MICROMAP_STORAGE_EXT,
+                desc.label,
+                "Unlabeled opacity micromap buffer",
+                super::MemoryPool::General,
+            )?
+        };
+        let vk_info = vk::MicromapCreateInfoEXT::default()
+            .buffer(buffer)
+            .size(desc.size)
+            .ty(vk::MicromapTypeEXT::OPACITY_MICROMAP);
+        let mut raw = vk::MicromapEXT::null();
+        let result = unsafe {
+            (self
+                .shared
+                .opacity_micromap_functions()
+                .opacity_micromap
+                .fp()
+                .create_micromap_ext)(
+                self.shared.raw.handle(), &vk_info, ptr::null(), &mut raw
+            )
+        };
+        match result.result() {
+            Ok(()) => {
+                if let Some(label) = desc.label {
+                    unsafe { self.shared.set_object_name(raw, label) };
+                }
+                Ok(super::OpacityMicromap {
+                    raw,
+                    buffer,
+                    allocation,
+                })
+            }
+            Err(error) => {
+                unsafe { self.destroy_structure_buffer(buffer, allocation) };
+                Err(super::map_host_oom_and_ioca_err(error))
+            }
+        }
+    }
+
+    unsafe fn destroy_opacity_micromap(&self, micromap: super::OpacityMicromap) {
+        unsafe {
+            (self
+                .shared
+                .opacity_micromap_functions()
+                .opacity_micromap
+                .fp()
+                .destroy_micromap_ext)(
+                self.shared.raw.handle(), micromap.raw, ptr::null()
+            );
+            self.destroy_structure_buffer(micromap.buffer, micromap.allocation);
         }
     }
 
@@ -3167,13 +3325,10 @@ impl crate::Device for super::Device {
             ray_tracing_functions
                 .acceleration_structure
                 .destroy_acceleration_structure(acceleration_structure.raw, None);
-            self.shared
-                .raw
-                .destroy_buffer(acceleration_structure.buffer, None);
-            let result = self.mem_allocator.free(acceleration_structure.allocation);
-            if let Err(err) = result {
-                log::warn!("Failed to free buffer acceleration structure: {err}");
-            }
+            self.destroy_structure_buffer(
+                acceleration_structure.buffer,
+                acceleration_structure.allocation,
+            );
             if let Some(query) = acceleration_structure.compacted_size_query {
                 self.shared.raw.destroy_query_pool(query, None)
             }

@@ -1920,6 +1920,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 'a,
                 super::Buffer,
                 super::AccelerationStructure,
+                super::OpacityMicromap,
             >,
         >,
     {
@@ -1963,6 +1964,17 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 }
             }
         }
+    }
+
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        _descriptors: &[crate::BuildOpacityMicromapDescriptor<
+            '_,
+            super::Buffer,
+            super::OpacityMicromap,
+        >],
+    ) {
+        unimplemented!()
     }
 
     unsafe fn place_acceleration_structure_barrier(

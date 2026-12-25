@@ -2270,6 +2270,8 @@ impl Queue {
             tracking_data: TrackingData::new(blas.device.tracker_indices.blas_s.clone()),
             compaction_buffer: None,
             compacted_state: Mutex::new(rank::BLAS_COMPACTION_STATE, BlasCompactState::Compacted),
+            opacity: None,
+            opacity_micromaps: blas.opacity_micromaps.clone(),
         });
 
         pending_writes.insert_blas(blas);

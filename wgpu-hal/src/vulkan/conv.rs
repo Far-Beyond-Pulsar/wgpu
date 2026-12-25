@@ -1052,6 +1052,70 @@ pub fn map_pipeline_statistics(
     flags
 }
 
+pub fn map_opacity_micromap_usages(
+    usages: &[crate::OpacityMicromapUsage],
+) -> Vec<vk::MicromapUsageEXT> {
+    usages
+        .iter()
+        .map(|usage| vk::MicromapUsageEXT {
+            count: usage.count,
+            subdivision_level: u32::from(usage.subdivision_level),
+            format: map_opacity_micromap_format(usage.format).as_raw() as u32,
+        })
+        .collect()
+}
+
+/// The usages that [`map_acceleration_structure_opacity`] points to.
+pub fn map_acceleration_structure_opacity_usages(
+    opacity: &[Option<
+        crate::AccelerationStructureOpacity<'_, super::Buffer, super::OpacityMicromap>,
+    >],
+) -> Vec<Vec<vk::MicromapUsageEXT>> {
+    opacity
+        .iter()
+        .map(|opacity| {
+            opacity
+                .as_ref()
+                .map(|opacity| map_opacity_micromap_usages(opacity.usage))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// `address` gives the device address of an index buffer.
+pub fn map_acceleration_structure_opacity<'a>(
+    opacity: &[Option<
+        crate::AccelerationStructureOpacity<'_, super::Buffer, super::OpacityMicromap>,
+    >],
+    usages: &'a [Vec<vk::MicromapUsageEXT>],
+    address: impl Fn(&super::Buffer) -> vk::DeviceAddress,
+) -> Vec<Option<vk::AccelerationStructureTrianglesOpacityMicromapEXT<'a>>> {
+    opacity
+        .iter()
+        .zip(usages)
+        .map(|(opacity, usage)| {
+            let opacity = opacity.as_ref()?;
+            Some(
+                vk::AccelerationStructureTrianglesOpacityMicromapEXT::default()
+                    .index_type(vk::IndexType::UINT32)
+                    .index_buffer(vk::DeviceOrHostAddressConstKHR {
+                        device_address: address(opacity.indices) + opacity.indices_offset,
+                    })
+                    .index_stride(size_of::<i32>() as vk::DeviceSize)
+                    .usage_counts(usage)
+                    .micromap(opacity.micromap.map_or(vk::MicromapEXT::null(), |m| m.raw)),
+            )
+        })
+        .collect()
+}
+
+fn map_opacity_micromap_format(format: wgt::OpacityMicromapFormat) -> vk::OpacityMicromapFormatEXT {
+    match format {
+        wgt::OpacityMicromapFormat::TwoState => vk::OpacityMicromapFormatEXT::TYPE_2_STATE,
+        wgt::OpacityMicromapFormat::FourState => vk::OpacityMicromapFormatEXT::TYPE_4_STATE,
+    }
+}
+
 pub fn map_acceleration_structure_format(
     format: crate::AccelerationStructureFormat,
 ) -> vk::AccelerationStructureTypeKHR {

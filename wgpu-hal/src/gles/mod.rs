@@ -159,6 +159,7 @@ impl crate::Api for Api {
     type QuerySet = QuerySet;
     type Fence = Fence;
     type AccelerationStructure = AccelerationStructure;
+    type OpacityMicromap = OpacityMicromap;
     type PipelineCache = PipelineCache;
 
     type BindGroupLayout = BindGroupLayout;
@@ -182,6 +183,7 @@ crate::impl_dyn_resource!(
     Device,
     Fence,
     Instance,
+    OpacityMicromap,
     PipelineCache,
     PipelineLayout,
     QuerySet,
@@ -806,6 +808,12 @@ impl crate::DynQuerySet for QuerySet {}
 pub struct AccelerationStructure;
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}
+
+/// `EXPERIMENTAL_OPACITY_MICROMAP` is not supported here, so there is never one of these.
+#[derive(Debug)]
+pub enum OpacityMicromap {}
+
+impl crate::DynOpacityMicromap for OpacityMicromap {}
 
 #[derive(Debug)]
 pub struct PipelineCache;

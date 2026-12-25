@@ -1602,10 +1602,11 @@ impl dispatch::DeviceInterface for CoreDevice {
         &self,
         desc: &crate::CreateBlasDescriptor<'_>,
         sizes: crate::BlasGeometrySizeDescriptors,
+        opacity: &[Option<crate::BlasTriangleOpacity<'_>>],
     ) -> (Option<u64>, dispatch::DispatchBlas) {
-        let (wgpu_blas, error) = self
-            .wgpu_device
-            .create_blas(&desc.map_label(|l| l.map(Borrowed)), sizes);
+        let (wgpu_blas, error) =
+            self.wgpu_device
+                .create_blas(&desc.map_label(|l| l.map(Borrowed)), sizes, opacity);
         if let Some(cause) = error {
             self.wgpu_device
                 .handle_error(cause, desc.label, "Device::create_blas");

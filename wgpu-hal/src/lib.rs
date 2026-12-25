@@ -287,10 +287,10 @@ pub(crate) use dynamic::impl_dyn_resource;
 pub use dynamic::{
     DynAccelerationStructure, DynAcquiredSurfaceTexture, DynAdapter, DynBindGroup,
     DynBindGroupLayout, DynBuffer, DynCommandBuffer, DynCommandEncoder, DynComputePipeline,
-    DynDevice, DynExposedAdapter, DynFence, DynInstance, DynOpenDevice, DynPipelineCache,
-    DynPipelineLayout, DynQuerySet, DynQueue, DynRayTracingPipeline, DynRenderPipeline,
-    DynResource, DynSampler, DynShaderModule, DynSurface, DynSurfaceTexture, DynTexture,
-    DynTextureView,
+    DynDevice, DynExposedAdapter, DynFence, DynInstance, DynOpacityMicromap, DynOpenDevice,
+    DynPipelineCache, DynPipelineLayout, DynQuerySet, DynQueue, DynRayTracingPipeline,
+    DynRenderPipeline, DynResource, DynSampler, DynShaderModule, DynSurface, DynSurfaceTexture,
+    DynTexture, DynTextureView,
 };
 
 #[allow(unused)]
@@ -689,6 +689,7 @@ pub trait Api: Clone + fmt::Debug + Sized + WasmNotSendSync + 'static {
     type PipelineCache: DynPipelineCache;
 
     type AccelerationStructure: DynAccelerationStructure + 'static;
+    type OpacityMicromap: DynOpacityMicromap + 'static;
 }
 
 pub trait Instance: Sized + WasmNotSendSync {
@@ -1265,7 +1266,10 @@ pub trait Device: WasmNotSendSync {
     ) -> Result<<Self::A as Api>::AccelerationStructure, DeviceError>;
     unsafe fn get_acceleration_structure_build_sizes(
         &self,
-        desc: &GetAccelerationStructureBuildSizesDescriptor<<Self::A as Api>::Buffer>,
+        desc: &GetAccelerationStructureBuildSizesDescriptor<
+            <Self::A as Api>::Buffer,
+            <Self::A as Api>::OpacityMicromap,
+        >,
     ) -> AccelerationStructureBuildSizes;
     unsafe fn get_acceleration_structure_device_address(
         &self,
@@ -1275,6 +1279,23 @@ pub trait Device: WasmNotSendSync {
         &self,
         acceleration_structure: <Self::A as Api>::AccelerationStructure,
     );
+
+    /// The memory a micromap with these entries takes, and the scratch memory its build needs.
+    ///
+    /// This and the other opacity micromap functions require
+    /// [`Features::EXPERIMENTAL_OPACITY_MICROMAP`](wgt::Features::EXPERIMENTAL_OPACITY_MICROMAP).
+    unsafe fn get_opacity_micromap_build_sizes(
+        &self,
+        usage: &[OpacityMicromapUsage],
+    ) -> OpacityMicromapBuildSizes;
+    unsafe fn create_opacity_micromap(
+        &self,
+        desc: &OpacityMicromapDescriptor,
+    ) -> Result<<Self::A as Api>::OpacityMicromap, DeviceError>;
+    /// Every acceleration structure built with the micromap, and every copy of one, must have
+    /// been destroyed.
+    unsafe fn destroy_opacity_micromap(&self, micromap: <Self::A as Api>::OpacityMicromap);
+
     /// Converts the `TlasInstance` into a implementation defined format, appending it to
     /// `to_extend`. The vector must be have a length exactly the old length plus
     /// `Alignments::raw_tlas_instance_size`
@@ -2042,8 +2063,22 @@ pub trait CommandEncoder: WasmNotSendSync + fmt::Debug {
                 'a,
                 <Self::A as Api>::Buffer,
                 <Self::A as Api>::AccelerationStructure,
+                <Self::A as Api>::OpacityMicromap,
             >,
         >;
+    /// Builds opacity micromaps, and makes them available to the acceleration structure builds
+    /// that follow.
+    ///
+    /// Each build needs its own part of the scratch buffer.
+    #[allow(clippy::type_complexity)]
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        descriptors: &[BuildOpacityMicromapDescriptor<
+            '_,
+            <Self::A as Api>::Buffer,
+            <Self::A as Api>::OpacityMicromap,
+        >],
+    );
     unsafe fn place_acceleration_structure_barrier(
         &mut self,
         barrier: AccelerationStructureBarrier,
@@ -3213,8 +3248,11 @@ pub struct BuildAccelerationStructureDescriptor<
     'a,
     B: DynBuffer + ?Sized,
     A: DynAccelerationStructure + ?Sized,
+    O: DynOpacityMicromap + ?Sized,
 > {
     pub entries: &'a AccelerationStructureEntries<'a, B>,
+    /// Empty, or one for each triangle geometry in `entries`.
+    pub opacity: &'a [Option<AccelerationStructureOpacity<'a, B, O>>],
     pub mode: AccelerationStructureBuildMode,
     pub flags: AccelerationStructureBuildFlags,
     pub source_acceleration_structure: Option<&'a A>,
@@ -3229,9 +3267,70 @@ pub struct BuildAccelerationStructureDescriptor<
 ///   may result in reduced size requirements.
 /// - Any other change may result in a bigger or smaller size requirement.
 #[derive(Clone, Debug)]
-pub struct GetAccelerationStructureBuildSizesDescriptor<'a, B: DynBuffer + ?Sized> {
+pub struct GetAccelerationStructureBuildSizesDescriptor<
+    'a,
+    B: DynBuffer + ?Sized,
+    O: DynOpacityMicromap + ?Sized,
+> {
     pub entries: &'a AccelerationStructureEntries<'a, B>,
+    /// Empty, or one for each triangle geometry in `entries`.
+    pub opacity: &'a [Option<AccelerationStructureOpacity<'a, B, O>>],
     pub flags: AccelerationStructureBuildFlags,
+}
+
+/// How many triangles or micromap entries have a subdivision level and a format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpacityMicromapUsage {
+    pub count: u32,
+    pub subdivision_level: u16,
+    pub format: wgt::OpacityMicromapFormat,
+}
+
+#[derive(Clone, Debug)]
+pub struct OpacityMicromapDescriptor<'a> {
+    pub label: Label<'a>,
+    /// From [`Device::get_opacity_micromap_build_sizes`].
+    pub size: wgt::BufferAddress,
+}
+
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct OpacityMicromapBuildSizes {
+    pub micromap_size: wgt::BufferAddress,
+    pub build_scratch_size: wgt::BufferAddress,
+}
+
+/// The offsets of a [`BuildOpacityMicromapDescriptor`] and the memory of its buffer must be
+/// aligned to this.
+pub const OPACITY_MICROMAP_INPUT_ALIGNMENT: wgt::BufferAddress = 256;
+
+/// - `usage` is over `triangles`
+/// - `input` needs the usage `BOTTOM_LEVEL_ACCELERATION_STRUCTURE_INPUT`
+/// - `triangles_offset` is where the [`wgt::OpacityMicromapTriangle`]s start in `input`
+/// - `data_offset` is where the states start in `input`
+#[derive(Clone, Debug)]
+pub struct BuildOpacityMicromapDescriptor<'a, B: DynBuffer + ?Sized, O: DynOpacityMicromap + ?Sized>
+{
+    pub usage: &'a [OpacityMicromapUsage],
+    pub input: &'a B,
+    pub triangles_offset: wgt::BufferAddress,
+    pub data_offset: wgt::BufferAddress,
+    pub destination: &'a O,
+    pub scratch_buffer: &'a B,
+    pub scratch_buffer_offset: wgt::BufferAddress,
+}
+
+/// The opacity micromap of a triangle geometry.
+///
+/// - `usage` is over the triangles of the geometry that use an entry of `micromap`
+/// - `micromap` is `None` if no triangle does
+/// - `indices` holds an `i32` for each triangle, from `indices_offset` in bytes. Ignored when
+///   getting the build sizes
+#[derive(Clone, Debug)]
+pub struct AccelerationStructureOpacity<'a, B: DynBuffer + ?Sized, O: DynOpacityMicromap + ?Sized> {
+    pub usage: &'a [OpacityMicromapUsage],
+    pub micromap: Option<&'a O>,
+    pub indices: &'a B,
+    pub indices_offset: wgt::BufferAddress,
 }
 
 /// Entries for a single descriptor

@@ -693,6 +693,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 'a,
                 super::Buffer,
                 super::AccelerationStructure,
+                super::OpacityMicromap,
             >,
         >,
     {
@@ -718,6 +719,23 @@ impl crate::CommandEncoder for super::CommandEncoder {
             }
         };
 
+        let descriptors = descriptors
+            .into_iter()
+            .collect::<smallvec::SmallVec<[_; CAPACITY_OUTER]>>();
+        let opacity_usages = descriptors
+            .iter()
+            .map(|desc| conv::map_acceleration_structure_opacity_usages(desc.opacity))
+            .collect::<smallvec::SmallVec<[_; CAPACITY_OUTER]>>();
+        let mut opacities = descriptors
+            .iter()
+            .zip(&opacity_usages)
+            .map(|(desc, usages)| {
+                conv::map_acceleration_structure_opacity(desc.opacity, usages, |buffer| {
+                    get_device_address(Some(buffer))
+                })
+            })
+            .collect::<smallvec::SmallVec<[_; CAPACITY_OUTER]>>();
+
         // storage to all the data required for cmd_build_acceleration_structures
         let mut ranges_storage = smallvec::SmallVec::<
             [smallvec::SmallVec<[vk::AccelerationStructureBuildRangeInfoKHR; CAPACITY_INNER]>;
@@ -736,7 +754,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
             [&[vk::AccelerationStructureBuildRangeInfoKHR]; CAPACITY_OUTER],
         >::with_capacity(descriptor_count);
 
-        for desc in descriptors {
+        for (desc, opacity) in descriptors.iter().zip(&mut opacities) {
+            let mut opacity = opacity.iter_mut();
             let (geometries, ranges) = match *desc.entries {
                 crate::AccelerationStructureEntries::Instances(ref instances) => {
                     let instance_data = vk::AccelerationStructureGeometryInstancesDataKHR::default(
@@ -810,6 +829,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
                                 });
 
                             range = range.transform_offset(transform.offset);
+                        }
+
+                        if let Some(opacity) = opacity.next().and_then(Option::as_mut) {
+                            triangle_data = triangle_data.push_next(opacity);
                         }
 
                         let geometry = vk::AccelerationStructureGeometryKHR::default()
@@ -903,6 +926,89 @@ impl crate::CommandEncoder for super::CommandEncoder {
             ray_tracing_functions
                 .acceleration_structure
                 .cmd_build_acceleration_structures(self.active, &geometry_infos, &ranges_ptrs);
+        }
+    }
+
+    unsafe fn build_opacity_micromaps(
+        &mut self,
+        descriptors: &[crate::BuildOpacityMicromapDescriptor<
+            '_,
+            super::Buffer,
+            super::OpacityMicromap,
+        >],
+    ) {
+        let functions = self.device.opacity_micromap_functions();
+        let buffer_device_address = &self
+            .device
+            .extension_fns
+            .ray_tracing
+            .as_ref()
+            .expect("Feature `RAY_TRACING` not enabled")
+            .buffer_device_address;
+        let address = |buffer: &super::Buffer, offset| unsafe {
+            buffer_device_address.get_buffer_device_address(
+                &vk::BufferDeviceAddressInfo::default().buffer(buffer.raw),
+            ) + offset
+        };
+
+        let usages = descriptors
+            .iter()
+            .map(|desc| conv::map_opacity_micromap_usages(desc.usage))
+            .collect::<alloc::vec::Vec<_>>();
+        let infos = descriptors
+            .iter()
+            .zip(&usages)
+            .map(|(desc, usage)| {
+                vk::MicromapBuildInfoEXT::default()
+                    .ty(vk::MicromapTypeEXT::OPACITY_MICROMAP)
+                    .flags(vk::BuildMicromapFlagsEXT::PREFER_FAST_TRACE)
+                    .mode(vk::BuildMicromapModeEXT::BUILD)
+                    .dst_micromap(desc.destination.raw)
+                    .usage_counts(usage)
+                    .data(vk::DeviceOrHostAddressConstKHR {
+                        device_address: address(desc.input, desc.data_offset),
+                    })
+                    .scratch_data(vk::DeviceOrHostAddressKHR {
+                        device_address: address(desc.scratch_buffer, desc.scratch_buffer_offset),
+                    })
+                    .triangle_array(vk::DeviceOrHostAddressConstKHR {
+                        device_address: address(desc.input, desc.triangles_offset),
+                    })
+                    .triangle_array_stride(
+                        size_of::<wgt::OpacityMicromapTriangle>() as vk::DeviceSize
+                    )
+            })
+            .collect::<alloc::vec::Vec<_>>();
+
+        // A micromap may be built again after an earlier build or a build that read it.
+        let before = [vk::MemoryBarrier2::default()
+            .src_stage_mask(
+                vk::PipelineStageFlags2::MICROMAP_BUILD_EXT
+                    | vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR,
+            )
+            .src_access_mask(vk::AccessFlags2::MICROMAP_WRITE_EXT)
+            .dst_stage_mask(vk::PipelineStageFlags2::MICROMAP_BUILD_EXT)
+            .dst_access_mask(vk::AccessFlags2::MICROMAP_WRITE_EXT)];
+        let after = [vk::MemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::MICROMAP_BUILD_EXT)
+            .src_access_mask(vk::AccessFlags2::MICROMAP_WRITE_EXT)
+            .dst_stage_mask(vk::PipelineStageFlags2::ACCELERATION_STRUCTURE_BUILD_KHR)
+            .dst_access_mask(vk::AccessFlags2::MICROMAP_READ_EXT)];
+
+        unsafe {
+            functions.synchronization2.cmd_pipeline_barrier2(
+                self.active,
+                &vk::DependencyInfo::default().memory_barriers(&before),
+            );
+            (functions.opacity_micromap.fp().cmd_build_micromaps_ext)(
+                self.active,
+                infos.len() as u32,
+                infos.as_ptr(),
+            );
+            functions.synchronization2.cmd_pipeline_barrier2(
+                self.active,
+                &vk::DependencyInfo::default().memory_barriers(&after),
+            );
         }
     }
 

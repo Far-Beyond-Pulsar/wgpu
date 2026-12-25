@@ -91,6 +91,7 @@ impl crate::Api for Api {
     type QuerySet = QuerySet;
     type Fence = Fence;
     type AccelerationStructure = AccelerationStructure;
+    type OpacityMicromap = OpacityMicromap;
     type PipelineCache = PipelineCache;
 
     type BindGroupLayout = BindGroupLayout;
@@ -114,6 +115,7 @@ crate::impl_dyn_resource!(
     Device,
     Fence,
     Instance,
+    OpacityMicromap,
     PipelineCache,
     PipelineLayout,
     QuerySet,
@@ -428,6 +430,7 @@ struct DeviceExtensionFunctions {
     timeline_semaphore: Option<ExtensionFn<khr::timeline_semaphore::Device>>,
     ray_tracing: Option<RayTracingDeviceExtensionFunctions>,
     ray_tracing_pipelines: Option<khr::ray_tracing_pipeline::Device>,
+    opacity_micromap: Option<OpacityMicromapDeviceExtensionFunctions>,
     mesh_shading: Option<ext::mesh_shader::Device>,
     #[cfg_attr(not(unix), allow(dead_code))]
     external_memory_fd: Option<khr::external_memory_fd::Device>,
@@ -440,6 +443,12 @@ struct DeviceExtensionFunctions {
 struct RayTracingDeviceExtensionFunctions {
     acceleration_structure: khr::acceleration_structure::Device,
     buffer_device_address: khr::buffer_device_address::Device,
+}
+
+struct OpacityMicromapDeviceExtensionFunctions {
+    opacity_micromap: ext::opacity_micromap::Device,
+    /// The stage and access flags of a micromap build need the barriers of this extension.
+    synchronization2: khr::synchronization2::Device,
 }
 
 /// Set of internal capabilities, which don't show up in the exposed
@@ -970,6 +979,15 @@ pub struct AccelerationStructure {
 }
 
 impl crate::DynAccelerationStructure for AccelerationStructure {}
+
+#[derive(Debug)]
+pub struct OpacityMicromap {
+    raw: vk::MicromapEXT,
+    buffer: vk::Buffer,
+    allocation: MemoryAllocation,
+}
+
+impl crate::DynOpacityMicromap for OpacityMicromap {}
 
 impl AccelerationStructure {
     /// Returns the raw Vulkan acceleration structure handle.
