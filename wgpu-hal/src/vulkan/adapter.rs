@@ -130,50 +130,54 @@ mod ray_tracing_invocation_reorder {
 ///   constructs an value of this type indicating which Vulkan features to
 ///   enable, based on the `wgpu_types::Features` requested.
 ///
+/// - A [`CreateDeviceCallback`] may turn on more of them, for a library that
+///   records on the same device. A structure that is already here must not be
+///   chained a second time.
+///
+/// [`CreateDeviceCallback`]: super::CreateDeviceCallback
 /// [`Instance::expose_adapter`]: super::Instance::expose_adapter
 #[derive(Debug, Default)]
 pub struct PhysicalDeviceFeatures {
     /// Basic Vulkan 1.0 features.
-    core: vk::PhysicalDeviceFeatures,
+    pub core: vk::PhysicalDeviceFeatures,
 
     /// Features provided by `VK_EXT_descriptor_indexing`, promoted to Vulkan 1.2.
-    pub(super) descriptor_indexing:
-        Option<vk::PhysicalDeviceDescriptorIndexingFeaturesEXT<'static>>,
+    pub descriptor_indexing: Option<vk::PhysicalDeviceDescriptorIndexingFeaturesEXT<'static>>,
 
     /// Features provided by `VK_KHR_timeline_semaphore`, promoted to Vulkan 1.2
-    timeline_semaphore: Option<vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR<'static>>,
+    pub timeline_semaphore: Option<vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR<'static>>,
 
     /// Features provided by `VK_EXT_image_robustness`, promoted to Vulkan 1.3
-    image_robustness: Option<vk::PhysicalDeviceImageRobustnessFeaturesEXT<'static>>,
+    pub image_robustness: Option<vk::PhysicalDeviceImageRobustnessFeaturesEXT<'static>>,
 
     /// Features provided by `VK_EXT_robustness2`.
-    robustness2: Option<vk::PhysicalDeviceRobustness2FeaturesEXT<'static>>,
+    pub robustness2: Option<vk::PhysicalDeviceRobustness2FeaturesEXT<'static>>,
 
     /// Features provided by `VK_KHR_multiview`, promoted to Vulkan 1.1.
-    multiview: Option<vk::PhysicalDeviceMultiviewFeaturesKHR<'static>>,
+    pub multiview: Option<vk::PhysicalDeviceMultiviewFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_sampler_ycbcr_conversion`, promoted to Vulkan 1.1.
-    sampler_ycbcr_conversion: Option<vk::PhysicalDeviceSamplerYcbcrConversionFeatures<'static>>,
+    pub sampler_ycbcr_conversion: Option<vk::PhysicalDeviceSamplerYcbcrConversionFeatures<'static>>,
 
     /// Features provided by `VK_EXT_texture_compression_astc_hdr`, promoted to Vulkan 1.3.
-    astc_hdr: Option<vk::PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT<'static>>,
+    pub astc_hdr: Option<vk::PhysicalDeviceTextureCompressionASTCHDRFeaturesEXT<'static>>,
 
     /// Features provided by `VK_KHR_shader_float16_int8`, promoted to Vulkan 1.2
-    shader_float16_int8: Option<vk::PhysicalDeviceShaderFloat16Int8Features<'static>>,
+    pub shader_float16_int8: Option<vk::PhysicalDeviceShaderFloat16Int8Features<'static>>,
 
     /// Features provided by `VK_KHR_16bit_storage`, promoted to Vulkan 1.1
-    _16bit_storage: Option<vk::PhysicalDevice16BitStorageFeatures<'static>>,
+    pub _16bit_storage: Option<vk::PhysicalDevice16BitStorageFeatures<'static>>,
 
     /// Features provided by `VK_KHR_acceleration_structure`.
-    acceleration_structure: Option<vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'static>>,
+    pub acceleration_structure: Option<vk::PhysicalDeviceAccelerationStructureFeaturesKHR<'static>>,
 
     /// Features provided by `VK_EXT_opacity_micromap`.
-    opacity_micromap: Option<vk::PhysicalDeviceOpacityMicromapFeaturesEXT<'static>>,
+    pub opacity_micromap: Option<vk::PhysicalDeviceOpacityMicromapFeaturesEXT<'static>>,
 
     /// Features provided by `VK_KHR_synchronization2`, promoted to Vulkan 1.3.
     ///
     /// Only used for `VK_EXT_opacity_micromap`, which depends on it.
-    synchronization2: Option<vk::PhysicalDeviceSynchronization2FeaturesKHR<'static>>,
+    pub synchronization2: Option<vk::PhysicalDeviceSynchronization2FeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_buffer_device_address`, promoted to Vulkan 1.2.
     ///
@@ -189,7 +193,7 @@ pub struct PhysicalDeviceFeatures {
     ///
     /// [`Instance::expose_adapter`]: super::Instance::expose_adapter
     /// [`Features::EXPERIMENTAL_RAY_QUERY`]: wgt::Features::EXPERIMENTAL_RAY_QUERY
-    buffer_device_address: Option<vk::PhysicalDeviceBufferDeviceAddressFeaturesKHR<'static>>,
+    pub buffer_device_address: Option<vk::PhysicalDeviceBufferDeviceAddressFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_ray_query`,
     ///
@@ -200,57 +204,59 @@ pub struct PhysicalDeviceFeatures {
     /// However, we do populate this when creating a device if ray tracing is requested.
     ///
     /// [`Instance::expose_adapter`]: super::Instance::expose_adapter
-    ray_query: Option<vk::PhysicalDeviceRayQueryFeaturesKHR<'static>>,
+    pub ray_query: Option<vk::PhysicalDeviceRayQueryFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_ray_tracing_pipeline`.
-    ray_tracing_pipeline: Option<vk::PhysicalDeviceRayTracingPipelineFeaturesKHR<'static>>,
+    pub ray_tracing_pipeline: Option<vk::PhysicalDeviceRayTracingPipelineFeaturesKHR<'static>>,
 
     /// Features provided by `VK_EXT_ray_tracing_invocation_reorder`.
     ray_tracing_invocation_reorder: Option<ray_tracing_invocation_reorder::FeaturesEXT>,
 
     /// Features provided by `VK_KHR_zero_initialize_workgroup_memory`, promoted
     /// to Vulkan 1.3.
-    zero_initialize_workgroup_memory:
+    pub zero_initialize_workgroup_memory:
         Option<vk::PhysicalDeviceZeroInitializeWorkgroupMemoryFeatures<'static>>,
-    position_fetch: Option<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR<'static>>,
+    pub position_fetch: Option<vk::PhysicalDeviceRayTracingPositionFetchFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_shader_atomic_int64`, promoted to Vulkan 1.2.
-    shader_atomic_int64: Option<vk::PhysicalDeviceShaderAtomicInt64Features<'static>>,
+    pub shader_atomic_int64: Option<vk::PhysicalDeviceShaderAtomicInt64Features<'static>>,
 
     /// Features provided by `VK_EXT_shader_image_atomic_int64`
-    shader_image_atomic_int64: Option<vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT<'static>>,
+    pub shader_image_atomic_int64:
+        Option<vk::PhysicalDeviceShaderImageAtomicInt64FeaturesEXT<'static>>,
 
     /// Features provided by `VK_EXT_shader_atomic_float`.
-    shader_atomic_float: Option<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>>,
+    pub shader_atomic_float: Option<vk::PhysicalDeviceShaderAtomicFloatFeaturesEXT<'static>>,
 
     /// Features provided by `VK_EXT_subgroup_size_control`, promoted to Vulkan 1.3.
-    subgroup_size_control: Option<vk::PhysicalDeviceSubgroupSizeControlFeatures<'static>>,
+    pub subgroup_size_control: Option<vk::PhysicalDeviceSubgroupSizeControlFeatures<'static>>,
 
     /// Features provided by `VK_KHR_maintenance4`, promoted to Vulkan 1.3.
-    maintenance4: Option<vk::PhysicalDeviceMaintenance4FeaturesKHR<'static>>,
+    pub maintenance4: Option<vk::PhysicalDeviceMaintenance4FeaturesKHR<'static>>,
 
     /// Features proved by `VK_EXT_mesh_shader`
-    mesh_shader: Option<vk::PhysicalDeviceMeshShaderFeaturesEXT<'static>>,
+    pub mesh_shader: Option<vk::PhysicalDeviceMeshShaderFeaturesEXT<'static>>,
 
     /// Features provided by `VK_KHR_shader_integer_dot_product`, promoted to Vulkan 1.3.
-    shader_integer_dot_product:
+    pub shader_integer_dot_product:
         Option<vk::PhysicalDeviceShaderIntegerDotProductFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_fragment_shader_barycentric`
-    shader_barycentrics: Option<vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>>,
+    pub shader_barycentrics:
+        Option<vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_portability_subset`.
     ///
     /// Strictly speaking this tells us what features we *don't* have compared to core.
-    portability_subset: Option<vk::PhysicalDevicePortabilitySubsetFeaturesKHR<'static>>,
+    pub portability_subset: Option<vk::PhysicalDevicePortabilitySubsetFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_cooperative_matrix`
-    cooperative_matrix: Option<vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'static>>,
+    pub cooperative_matrix: Option<vk::PhysicalDeviceCooperativeMatrixFeaturesKHR<'static>>,
 
     /// Features provided by `VK_KHR_vulkan_memory_model`, promoted to Vulkan 1.2
-    vulkan_memory_model: Option<vk::PhysicalDeviceVulkanMemoryModelFeaturesKHR<'static>>,
+    pub vulkan_memory_model: Option<vk::PhysicalDeviceVulkanMemoryModelFeaturesKHR<'static>>,
 
-    shader_draw_parameters: Option<vk::PhysicalDeviceShaderDrawParametersFeatures<'static>>,
+    pub shader_draw_parameters: Option<vk::PhysicalDeviceShaderDrawParametersFeatures<'static>>,
 }
 
 impl PhysicalDeviceFeatures {
