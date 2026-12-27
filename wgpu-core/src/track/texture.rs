@@ -219,6 +219,12 @@ impl TextureStateSet {
         self.complex.clear();
     }
 
+    /// Removes every state and sets the size to zero, for the tracker pool.
+    fn reset(&mut self) {
+        self.simple.clear();
+        self.complex.clear();
+    }
+
     fn set_size(&mut self, size: usize) {
         self.simple.resize(size, TextureUses::UNINITIALIZED);
     }
@@ -463,6 +469,16 @@ pub(crate) struct TextureTracker {
 }
 
 impl TextureTracker {
+    #[cfg(test)]
+    pub(super) fn size(&self) -> usize {
+        self.start_set.size()
+    }
+
+    #[cfg(test)]
+    pub(super) fn capacity(&self) -> usize {
+        self.start_set.simple.capacity()
+    }
+
     /// HELIO PATCH: drops the pending transitions `keep` refuses (a compute
     /// pass's overlapping span).
     pub fn retain_transitions(
@@ -489,6 +505,14 @@ impl TextureTracker {
         self.metadata.tracker_assert_in_bounds(index);
         self.start_set.tracker_assert_in_bounds(index);
         self.end_set.tracker_assert_in_bounds(index);
+    }
+
+    /// Removes all textures from the tracker, keeping the capacity of its storage.
+    pub fn clear(&mut self) {
+        self.start_set.reset();
+        self.end_set.reset();
+        self.metadata.reset();
+        self.temp.clear();
     }
 
     /// Sets the size of all the vectors inside the tracker.
