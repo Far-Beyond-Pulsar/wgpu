@@ -39,6 +39,13 @@ impl<T: Clone> ResourceMetadata<T> {
         self.owned.fill(false);
     }
 
+    /// Removes all resources and sets the size to zero, keeping the capacity of
+    /// the vectors. A tracker that goes back to the pool is emptied this way.
+    pub(super) fn reset(&mut self) {
+        self.resources.clear();
+        self.owned.truncate(0);
+    }
+
     /// Ensures a given index is in bounds for all arrays and does
     /// sanity checks of the presence of a refcount.
     ///
@@ -205,4 +212,25 @@ fn iterate_bitvec_indices(ownership: &BitVec<usize>) -> impl Iterator<Item = usi
                 active
             })
         })
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+    use alloc::sync::Arc;
+
+    #[test]
+    fn reset_releases_members_and_leaves_no_ownership_bits() {
+        let resource = Arc::new(());
+        let mut metadata = ResourceMetadata::new();
+        metadata.set_size(200);
+        unsafe { metadata.insert(130, Arc::clone(&resource)) };
+
+        metadata.reset();
+        assert_eq!(Arc::strong_count(&resource), 1);
+        assert!(metadata.is_empty());
+
+        metadata.set_size(200);
+        assert!(!metadata.contains(130));
+    }
 }
