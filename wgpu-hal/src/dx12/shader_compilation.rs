@@ -1,6 +1,6 @@
 use alloc::{string::String, vec::Vec};
 use core::ffi::CStr;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::OnceLock};
 
 use crate::auxil::dxgi::result::HResult;
 use crate::auxil::dyn_lib::DynLib;
@@ -28,6 +28,8 @@ pub(super) struct CompilerFxc {
 pub(super) struct CompilerDynamicDxc {
     max_shader_model: wgt::DxcShaderModel,
     compiler: Dxc::IDxcCompiler3,
+    /// [`CompilerContainer::pipeline_cache_validation_key`], found once.
+    identity: OnceLock<Option<[u8; 16]>>,
     // Has to be held onto for the lifetime of the device otherwise shaders will fail to compile.
     // Only needed when using dynamic linking.
     _dxc: DxcLib,
@@ -36,6 +38,8 @@ pub(super) struct CompilerDynamicDxc {
 pub(super) struct CompilerStaticDxc {
     max_shader_model: wgt::DxcShaderModel,
     compiler: Dxc::IDxcCompiler3,
+    /// [`CompilerContainer::pipeline_cache_validation_key`], found once.
+    identity: OnceLock<Option<[u8; 16]>>,
 }
 
 #[derive(Debug, Error)]
@@ -104,6 +108,7 @@ impl CompilerContainer {
         Ok(Self::DynamicDxc(CompilerDynamicDxc {
             max_shader_model: wgt::DxcShaderModel::from_dxc_version(major, minor),
             compiler,
+            identity: OnceLock::new(),
             _dxc: dxc,
         }))
     }
@@ -124,6 +129,7 @@ impl CompilerContainer {
                 Ok(CompilerContainer::StaticDxc(CompilerStaticDxc {
                     max_shader_model: wgt::DxcShaderModel::V6_7,
                     compiler,
+                    identity: OnceLock::new(),
                 }))
             }
         }
@@ -147,33 +153,19 @@ impl CompilerContainer {
 
     /// Identifies the compiler, for bytecode that is kept between runs.
     ///
-    /// `None` if the compiler does not say which build it is.
+    /// `None` for FXC, and for a DXC that neither says which build it is nor
+    /// compiles the probe shader.
     pub(super) fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
-        let compiler = match self {
+        let (compiler, identity) = match self {
             CompilerContainer::Fxc(..) => return None,
-            CompilerContainer::DynamicDxc(CompilerDynamicDxc { compiler, .. })
-            | CompilerContainer::StaticDxc(CompilerStaticDxc { compiler, .. }) => compiler,
+            CompilerContainer::DynamicDxc(CompilerDynamicDxc {
+                compiler, identity, ..
+            })
+            | CompilerContainer::StaticDxc(CompilerStaticDxc {
+                compiler, identity, ..
+            }) => (compiler, identity),
         };
-        let info = compiler.cast::<Dxc::IDxcVersionInfo2>().ok()?;
-
-        let (mut major, mut minor) = (0, 0);
-        unsafe { info.GetVersion(&mut major, &mut minor) }.ok()?;
-
-        let mut commit_count = 0;
-        let mut commit_hash = core::ptr::null_mut();
-        unsafe { info.GetCommitInfo(&mut commit_count, &mut commit_hash) }.ok()?;
-        if commit_hash.is_null() {
-            return None;
-        }
-        let key = ShaderCacheKey::new(&[
-            &PIPELINE_CACHE_VERSION.to_le_bytes(),
-            &major.to_le_bytes(),
-            &minor.to_le_bytes(),
-            &commit_count.to_le_bytes(),
-            unsafe { CStr::from_ptr(commit_hash) }.to_bytes(),
-        ]);
-        unsafe { CoTaskMemFree(Some(commit_hash.cast())) };
-        Some(key.ok()?.truncated())
+        *identity.get_or_init(|| dxc_commit_key(compiler).or_else(|| dxc_output_key(compiler)))
     }
 
     pub(super) fn compile(
@@ -207,6 +199,65 @@ impl CompilerContainer {
             ),
         }
     }
+}
+
+/// The compiler's identity from the commit it was built from, where it says.
+fn dxc_commit_key(compiler: &Dxc::IDxcCompiler3) -> Option<[u8; 16]> {
+    let info = compiler.cast::<Dxc::IDxcVersionInfo2>().ok()?;
+
+    let (mut major, mut minor) = (0, 0);
+    unsafe { info.GetVersion(&mut major, &mut minor) }.ok()?;
+
+    let mut commit_count = 0;
+    let mut commit_hash = core::ptr::null_mut();
+    unsafe { info.GetCommitInfo(&mut commit_count, &mut commit_hash) }.ok()?;
+    if commit_hash.is_null() {
+        return None;
+    }
+    let key = ShaderCacheKey::new(&[
+        &PIPELINE_CACHE_VERSION.to_le_bytes(),
+        &major.to_le_bytes(),
+        &minor.to_le_bytes(),
+        &commit_count.to_le_bytes(),
+        unsafe { CStr::from_ptr(commit_hash) }.to_bytes(),
+    ]);
+    unsafe { CoTaskMemFree(Some(commit_hash.cast())) };
+    Some(key.ok()?.truncated())
+}
+
+/// The compiler's identity from what it makes of a fixed shader, for a build
+/// without commit information, such as the statically linked DXC
+/// (`mach-dxcompiler`). DXIL names the compiler that wrote it, and another
+/// code generator writes other bytes; the same compiler writes the same ones
+/// every run.
+fn dxc_output_key(compiler: &Dxc::IDxcCompiler3) -> Option<[u8; 16]> {
+    const PROBE: &str = "RWByteAddressBuffer o : register(u0);\n\
+        [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n\
+            float v = sqrt(float(id.x * id.y)) + sin(float(id.z));\n\
+            for (uint i = 0; i < id.x; ++i) v += rcp(v + float(i));\n\
+            o.Store(id.x * 4, asuint(v));\n\
+        }\n";
+    let options = Options {
+        debug: false,
+        avoid_debug_info: true,
+        native_16_bit_types: false,
+    };
+    let shader = compile_dxc(
+        options,
+        PROBE,
+        None,
+        "main",
+        wgt::ShaderStages::COMPUTE,
+        "cs_6_0",
+        compiler,
+    )
+    .ok()?;
+    let key = ShaderCacheKey::new(&[
+        &PIPELINE_CACHE_VERSION.to_le_bytes(),
+        b"output",
+        shader.as_bytes(),
+    ]);
+    Some(key.ok()?.truncated())
 }
 
 type D3DCompileFn = unsafe extern "system" fn(

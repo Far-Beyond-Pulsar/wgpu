@@ -757,8 +757,11 @@ pub(super) fn encode_compute_pass(
         },
         active_query: None,
 
-        intermediate_trackers: (!in_place)
-            .then(|| Tracker::new(device.ordered_buffer_usages, device.ordered_texture_usages)),
+        intermediate_trackers: (!in_place).then(|| {
+            device
+                .tracker_pool
+                .acquire(device.ordered_buffer_usages, device.ordered_texture_usages)
+        }),
 
         overlap: None,
     };
@@ -1020,6 +1023,7 @@ pub(super) fn encode_compute_pass(
         &intermediate_trackers,
         parent_state.snatch_guard,
     );
+    device.tracker_pool.release(intermediate_trackers);
     // Close the command encoder, and swap it with the previous.
     parent_state
         .raw_encoder

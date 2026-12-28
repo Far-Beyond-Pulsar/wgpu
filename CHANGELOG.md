@@ -54,6 +54,10 @@ Bottom level categories:
 
 - `Features::PIPELINE_CACHE` is now supported when shaders are compiled with DXC. The cache holds the compiled bytecode, so shaders found in it are not compiled again.
 
+#### Vulkan
+
+- The fields of `wgpu_hal::vulkan::PhysicalDeviceFeatures` are public, so that the callback of `Adapter::open_with_callback` can enable features for a library that records on the same device.
+
 ### Performance
 
 #### General
@@ -66,6 +70,10 @@ Bottom level categories:
 - The device now keeps compiled shaders by their total size instead of dropping those not used in the last 100 compilations.
 
 ### Bug Fixes
+
+#### General
+
+- A BLAS is now kept until the submissions that trace it through a TLAS are done, also when that TLAS is built again without it and the BLAS is dropped meanwhile.
 
 #### DX12
 

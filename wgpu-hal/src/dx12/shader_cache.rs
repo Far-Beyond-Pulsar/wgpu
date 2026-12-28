@@ -23,6 +23,10 @@ impl From<&[u8]> for CompiledShader {
 }
 
 impl CompiledShader {
+    pub(super) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     pub(super) fn create_native_shader(&self) -> Direct3D12::D3D12_SHADER_BYTECODE {
         Direct3D12::D3D12_SHADER_BYTECODE {
             pShaderBytecode: self.0.as_ptr().cast(),

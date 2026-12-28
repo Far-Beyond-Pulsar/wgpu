@@ -602,6 +602,51 @@ impl<'a> UsageScope<'a> {
     }
 }
 
+/// A pool of [`Tracker`]s for command encoders and compute passes, owned by a `Device`.
+///
+/// A tracker's vectors grow to the number of resources on the device. Taking a tracker
+/// from the pool reuses that memory instead of allocating it again for each command
+/// encoder and compute pass.
+///
+/// HELIO PATCH: the pool keeps at most [`MAX_POOLED_TRACKERS`], so a burst of
+/// encoders does not pin its memory for the life of the device.
+pub(crate) struct TrackerPool {
+    trackers: Mutex<Vec<Tracker>>,
+}
+
+/// The most trackers a [`TrackerPool`] keeps. A frame has far fewer command
+/// buffers in flight than this. A tracker given back to a full pool is freed.
+const MAX_POOLED_TRACKERS: usize = 64;
+
+impl TrackerPool {
+    pub fn new() -> Self {
+        Self {
+            trackers: Mutex::new(rank::DEVICE_TRACKER_POOL, Vec::new()),
+        }
+    }
+
+    /// Returns an empty tracker, from the pool if it has one.
+    pub fn acquire(
+        &self,
+        ordered_buffer_usages: wgt::BufferUses,
+        ordered_texture_usages: wgt::TextureUses,
+    ) -> Tracker {
+        let pooled = self.trackers.lock().pop();
+        pooled.unwrap_or_else(|| Tracker::new(ordered_buffer_usages, ordered_texture_usages))
+    }
+
+    /// Empties `tracker` and adds it to the pool.
+    pub fn release(&self, mut tracker: Tracker) {
+        // Drop the references before taking the lock: dropping the last
+        // reference to a resource takes locks of its own.
+        tracker.clear();
+        let mut pooled = self.trackers.lock();
+        if pooled.len() < MAX_POOLED_TRACKERS {
+            pooled.push(tracker);
+        }
+    }
+}
+
 /// A tracker used by Device.
 pub(crate) struct DeviceTracker {
     pub buffers: DeviceBufferTracker,
@@ -675,6 +720,34 @@ impl Tracker {
         }
     }
 
+    /// Removes all resources from the tracker, keeping the capacity of its storage.
+    pub fn clear(&mut self) {
+        let Self {
+            buffers,
+            textures,
+            blas_s,
+            tlas_s,
+            views,
+            bind_groups,
+            compute_pipelines,
+            render_pipelines,
+            ray_tracing_pipelines,
+            bundles,
+            query_sets,
+        } = self;
+        buffers.clear();
+        textures.clear();
+        blas_s.clear();
+        tlas_s.clear();
+        views.clear();
+        bind_groups.clear();
+        compute_pipelines.clear();
+        render_pipelines.clear();
+        ray_tracing_pipelines.clear();
+        bundles.clear();
+        query_sets.clear();
+    }
+
     /// Iterates through all resources in the given bind group and adopts
     /// the state given for those resources in the UsageScope. It also
     /// removes all touched resources from the usage scope.
@@ -710,5 +783,42 @@ impl Tracker {
         );
         self.textures
             .set_and_remove_from_usage_scope_sparse(&mut scope.textures, &bind_group.views);
+    }
+}
+
+#[cfg(test)]
+mod tracker_pool_tests {
+    use super::*;
+
+    fn acquire(pool: &TrackerPool) -> Tracker {
+        pool.acquire(wgt::BufferUses::empty(), wgt::TextureUses::empty())
+    }
+
+    #[test]
+    fn a_released_tracker_is_reused_empty_with_its_capacity() {
+        let pool = TrackerPool::new();
+        let mut tracker = acquire(&pool);
+        tracker.buffers.set_size(1000);
+        tracker.textures.set_size(1000);
+        pool.release(tracker);
+
+        let tracker = acquire(&pool);
+        assert!(tracker.buffers.capacity() >= 1000);
+        assert!(tracker.textures.capacity() >= 1000);
+        assert_eq!(tracker.buffers.size(), 0);
+        assert_eq!(tracker.textures.size(), 0);
+        assert!(pool.trackers.lock().is_empty());
+    }
+
+    #[test]
+    fn the_pool_is_bounded() {
+        let pool = TrackerPool::new();
+        let taken: Vec<_> = (0..MAX_POOLED_TRACKERS + 8)
+            .map(|_| acquire(&pool))
+            .collect();
+        for tracker in taken {
+            pool.release(tracker);
+        }
+        assert_eq!(pool.trackers.lock().len(), MAX_POOLED_TRACKERS);
     }
 }

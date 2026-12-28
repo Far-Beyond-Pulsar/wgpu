@@ -1,10 +1,5 @@
 use alloc::{sync::Arc, vec::Vec};
-use core::{
-    cmp::max,
-    mem,
-    num::NonZeroU64,
-    ops::{Deref, Range},
-};
+use core::{cmp::max, mem, num::NonZeroU64, ops::Range};
 
 use wgt::{math::align_to, BufferUsages, BufferUses, Features};
 
@@ -94,7 +89,7 @@ impl super::CommandEncoder {
                     tlas.check_is_valid()?;
                     build_command.tlas_s_built.push(TlasBuild {
                         tlas,
-                        dependencies: Vec::new(),
+                        dependencies: Arc::default(),
                         max_intersection_idx: None,
                         required_intersection_types: Vec::new(),
                         kind: AsBuildKind::Build(None),
@@ -397,7 +392,7 @@ pub(crate) fn build_acceleration_structures(
 
         build_command.tlas_s_built.push(TlasBuild {
             tlas: tlas.clone(),
-            dependencies,
+            dependencies: Arc::new(dependencies),
             max_intersection_idx,
             required_intersection_types,
             kind,
@@ -603,6 +598,7 @@ impl CommandBufferMutable {
         &self,
         snatch_guard: &SnatchGuard,
         command_index_guard: &mut RwLockWriteGuard<CommandIndices>,
+        read_blas_s: &mut Vec<Arc<Vec<Arc<Blas>>>>,
     ) -> Result<(), ValidateAsActionsError> {
         profiling::scope!("CommandEncoder::[submission]::validate_as_actions");
         for action in &self.as_actions {
@@ -662,7 +658,7 @@ impl CommandBufferMutable {
                                 }
                             }
                         }
-                        for blas in &tlas_build.dependencies {
+                        for blas in tlas_build.dependencies.iter() {
                             if blas.built_index.read().is_none() {
                                 return Err(ValidateAsActionsError::UsedUnbuiltBlas(
                                     blas.error_ident(),
@@ -671,11 +667,12 @@ impl CommandBufferMutable {
                             }
                         }
                         *tlas_build.tlas.built_index.write() = Some(build_command_index);
-                        tlas_build
-                            .tlas
-                            .dependencies
-                            .write()
-                            .clone_from(&tlas_build.dependencies);
+                        let replaced = mem::replace(
+                            &mut *tlas_build.tlas.dependencies.write(),
+                            tlas_build.dependencies.clone(),
+                        );
+                        // Frees BLASes, which takes locks: not under the one above.
+                        drop(replaced);
                         *tlas_build.tlas.max_intersection_index.write() =
                             tlas_build.max_intersection_idx;
                         *tlas_build.tlas.required_intersection_types.write() =
@@ -689,7 +686,7 @@ impl CommandBufferMutable {
                     if (*tlas_build_index).is_none() {
                         return Err(ValidateAsActionsError::UsedUnbuiltTlas(tlas.error_ident()));
                     }
-                    for blas in dependencies.deref() {
+                    for blas in dependencies.iter() {
                         let blas_build_index = *blas.built_index.read();
                         if blas_build_index.is_none() {
                             return Err(ValidateAsActionsError::UsedUnbuiltBlas(
@@ -705,6 +702,7 @@ impl CommandBufferMutable {
                         }
                         blas.try_raw(snatch_guard)?;
                     }
+                    read_blas_s.push(dependencies.clone());
                 }
                 AsAction::TraceTlas(tlas, intersection_types) => {
                     let current_max = tlas.max_intersection_index.read();
@@ -760,28 +758,24 @@ impl CommandBufferMutable {
         Ok(())
     }
 
-    pub(crate) fn set_acceleration_structure_dependencies(&self, snatch_guard: &SnatchGuard) {
+    pub(crate) fn set_acceleration_structure_dependencies(
+        &self,
+        snatch_guard: &SnatchGuard,
+        read_blas_s: &[Arc<Vec<Arc<Blas>>>],
+    ) {
         profiling::scope!("CommandEncoder::[submission]::set_acceleration_structure_dependencies");
-        let mut dependencies = Vec::new();
-        for action in &self.as_actions {
-            match action {
-                AsAction::Build(build) => {
-                    dependencies.extend(build.blas_s_built.iter().map(|build| build.blas.clone()));
-                }
-                AsAction::BindTlas(tlas) => {
-                    dependencies.extend(tlas.dependencies.read().iter().map(Arc::clone));
-                }
-                // Any tlas traced against must also be bound.
-                AsAction::TraceTlas(..) => {}
-            }
-        }
-
-        let raw_dependencies = dependencies
-            .iter()
+        let built = self.as_actions.iter().flat_map(|action| match action {
+            AsAction::Build(build) => build.blas_s_built.as_slice(),
+            // `read_blas_s` has these. Any tlas traced against must also be bound.
+            AsAction::BindTlas(_) | AsAction::TraceTlas(..) => &[],
+        });
+        let raw_dependencies = built
+            .map(|build| &build.blas)
+            .chain(read_blas_s.iter().flat_map(|blas_s| blas_s.iter()))
             .flat_map(|blas| blas.raw(snatch_guard))
             .collect::<Vec<_>>();
 
-        if !dependencies.is_empty() {
+        if !raw_dependencies.is_empty() {
             unsafe {
                 self.encoder
                     .raw

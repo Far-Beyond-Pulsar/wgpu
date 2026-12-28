@@ -3212,6 +3212,10 @@ impl crate::Device for super::Device {
                 None
             };
 
+            self.counters
+                .acceleration_structure_memory
+                .add(allocation.size() as isize);
+
             Ok(super::AccelerationStructure {
                 raw: raw_acceleration_structure,
                 buffer: raw_buffer,
@@ -3325,6 +3329,9 @@ impl crate::Device for super::Device {
             ray_tracing_functions
                 .acceleration_structure
                 .destroy_acceleration_structure(acceleration_structure.raw, None);
+            self.counters
+                .acceleration_structure_memory
+                .sub(acceleration_structure.allocation.size() as isize);
             self.destroy_structure_buffer(
                 acceleration_structure.buffer,
                 acceleration_structure.allocation,

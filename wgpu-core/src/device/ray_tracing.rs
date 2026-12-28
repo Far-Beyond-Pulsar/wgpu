@@ -393,7 +393,7 @@ impl Device {
             built_index: RwLock::new(rank::TLAS_BUILT_INDEX, None),
             last_build_instance_count: Mutex::new(rank::TLAS_LAST_BUILD, None),
             rebuild_requested: AtomicBool::new(false),
-            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Vec::new()),
+            dependencies: RwLock::new(rank::TLAS_DEPENDENCIES, Arc::default()),
             label: desc.label.to_string(),
             max_instance_count: desc.max_instances,
             tracking_data: TrackingData::new(self.tracker_indices.tlas_s.clone()),
