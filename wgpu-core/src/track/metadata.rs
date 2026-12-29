@@ -34,8 +34,14 @@ impl<T: Clone> ResourceMetadata<T> {
         resize_bitvec(&mut self.owned, size);
     }
 
+    /// Removes every member and keeps the size.
+    ///
+    /// HELIO PATCH: touches only the members, because a usage scope is cleared
+    /// for every pass and its size is the device's resource count.
     pub(super) fn clear(&mut self) {
-        self.resources.clear();
+        for index in iterate_bitvec_indices(&self.owned) {
+            self.resources[index] = None;
+        }
         self.owned.fill(false);
     }
 

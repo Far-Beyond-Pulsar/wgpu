@@ -214,8 +214,9 @@ impl TextureStateSet {
         }
     }
 
+    /// Drops the complex states. The simple state of an index that is not a
+    /// member is never read.
     fn clear(&mut self) {
-        self.simple.clear();
         self.complex.clear();
     }
 
