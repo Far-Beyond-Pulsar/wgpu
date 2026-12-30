@@ -15,6 +15,18 @@ use crate::vulkan::{
     DeviceShared, InstanceShared, PnextChain,
 };
 
+/// How many acquires in a row may time out waiting on the fence of one image
+/// before the device is given up.
+///
+/// An image that takes longer than one timeout is usually only late, so the
+/// caller skips the frame and tries again. One that never comes would otherwise
+/// answer a timeout for good, with nothing telling the caller to recover.
+const MAX_PENDING_ACQUIRE_TIMEOUTS: u32 = 5;
+
+/// How long releasing a swapchain waits for an image that was acquired, but
+/// that the presentation engine hasn't handed over yet.
+const RELEASE_PENDING_ACQUIRE_TIMEOUT: core::time::Duration = core::time::Duration::from_secs(1);
+
 pub(crate) struct NativeSurface {
     raw: vk::SurfaceKHR,
     functor: khr::surface::Instance,
@@ -321,6 +333,7 @@ impl Surface for NativeSurface {
             images,
             fence,
             pending_acquire: None,
+            pending_acquire_timeouts: 0,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
@@ -357,6 +370,10 @@ pub(crate) struct NativeSwapchain {
     /// [`vkAcquireNextImageKHR`]: https://registry.khronos.org/vulkan/specs/1.3-extensions/html/vkspec.html#vkAcquireNextImageKHR
     /// [`fence`]: NativeSwapchain::fence
     pending_acquire: Option<(u32, bool)>,
+    /// How many acquires in a row timed out on the image in [`pending_acquire`].
+    ///
+    /// [`pending_acquire`]: NativeSwapchain::pending_acquire
+    pending_acquire_timeouts: u32,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission
@@ -461,11 +478,24 @@ impl Swapchain for NativeSwapchain {
         };
 
         if let Some(fence) = self.fence {
-            // An acquire that timed out left its fence signal pending.
-            if self.pending_acquire.take().is_some() {
-                let _ = unsafe { device.shared.raw.wait_for_fences(&[fence], true, u64::MAX) };
+            // An acquire that timed out left its fence signal pending. The image
+            // may never come, so don't wait for it without a limit.
+            let still_pending = self.pending_acquire.take().is_some()
+                && unsafe {
+                    device.shared.raw.wait_for_fences(
+                        &[fence],
+                        true,
+                        RELEASE_PENDING_ACQUIRE_TIMEOUT.as_nanos() as u64,
+                    )
+                } == Err(vk::Result::TIMEOUT);
+            if still_pending {
+                // The presentation engine may still signal the fence and the
+                // acquire semaphore, so neither can be destroyed. Leak them.
+                log::warn!("Swapchain released while an acquired image is still pending");
+                self.acquire_semaphores.swap_remove(self.next_acquire_index);
+            } else {
+                unsafe { device.shared.raw.destroy_fence(fence, None) }
             }
-            unsafe { device.shared.raw.destroy_fence(fence, None) }
         }
 
         destroy_swapchain_semaphores(
@@ -567,13 +597,21 @@ impl Swapchain for NativeSwapchain {
             unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
                 match self.device.raw.wait_for_fences(&[fence], true, timeout_ns) {
-                    Ok(()) => {}
+                    Ok(()) => self.pending_acquire_timeouts = 0,
                     // The image is acquired, but the presentation engine
                     // hasn't released it yet. Keep it for the next acquire,
                     // since this fence and the acquire semaphore are still
                     // pending.
                     Err(vk::Result::TIMEOUT) => {
                         self.pending_acquire = Some((index, suboptimal));
+                        self.pending_acquire_timeouts += 1;
+                        if self.pending_acquire_timeouts >= MAX_PENDING_ACQUIRE_TIMEOUTS {
+                            log::error!(
+                                "Swapchain image {index} was not ready after \
+                                 {MAX_PENDING_ACQUIRE_TIMEOUTS} acquires in a row"
+                            );
+                            return Err(crate::DeviceError::Lost.into());
+                        }
                         return Err(crate::SurfaceError::Timeout);
                     }
                     Err(other) => return Err(map_host_device_oom_and_lost_err(other).into()),
