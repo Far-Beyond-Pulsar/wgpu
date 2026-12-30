@@ -24,6 +24,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
     tests.extend([
         BLAS_UPDATE,
         TLAS_UPDATE,
+        TLAS_BUILT_ALONE,
         BLAS_INCOMPATIBLE_BUILD,
         BLAS_REQUESTED_REBUILD,
         PREFER_UPDATE_WITHOUT_ALLOW_UPDATE,
@@ -250,6 +251,7 @@ fn update_test_parameters() -> TestParameters {
         .test_features_limits()
         .limits(acceleration_structure_limits())
         .features(Features::EXPERIMENTAL_RAY_QUERY)
+        .disable_mtl_shader_validation()
 }
 
 #[apply(gpu_test!)]
@@ -326,6 +328,83 @@ fn tlas_update(ctx: TestingContext) {
     scene.tlas[1] = None;
     ctx.queue.submit([scene.encode_tlas_build(&ctx)]);
     assert_eq!(scene.trace(&ctx), HIT_B);
+}
+
+#[apply(gpu_test!)]
+static TLAS_BUILT_ALONE: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(update_test_parameters())
+    .run_sync(tlas_built_alone);
+
+/// A TLAS built in a submission that neither builds nor traces its BLASes finds them, after their
+/// build and after their compaction.
+fn tlas_built_alone(ctx: TestingContext) {
+    let mut scene = UpdateScene::new(
+        &ctx,
+        AccelerationStructureUpdateMode::Build,
+        AccelerationStructureUpdateMode::Build,
+    );
+    scene.write_triangles(&ctx, &[triangle(0.0)]);
+    let size = size_descriptor(3);
+    // Enough of them that they are not all in memory the driver has mapped for something else.
+    let blases: Vec<_> = (0..64)
+        .map(|_| {
+            ctx.device.create_blas(
+                &CreateBlasDescriptor {
+                    label: Some("BLAS built earlier"),
+                    flags: AccelerationStructureFlags::PREFER_FAST_BUILD
+                        | AccelerationStructureFlags::ALLOW_COMPACTION,
+                    update_mode: AccelerationStructureUpdateMode::Build,
+                },
+                BlasGeometrySizeDescriptors::Triangles {
+                    descriptors: vec![size.clone()],
+                },
+            )
+        })
+        .collect();
+    let entries: Vec<_> = blases
+        .iter()
+        .map(|blas| BlasBuildEntry {
+            blas,
+            geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                size: &size,
+                vertex_buffer: &scene.vertices,
+                first_vertex: 0,
+                vertex_stride: mem::size_of::<[f32; 3]>() as BufferAddress,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        })
+        .collect();
+    let mut encoder = ctx.device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures(&entries, []);
+    ctx.queue.submit([encoder.finish()]);
+    ctx.device.poll(PollType::wait_indefinitely()).unwrap();
+
+    let mut check = |blases: &[Blas], step: &str| {
+        for (i, blas) in blases.iter().enumerate() {
+            // Each in the place of the last, at A and then at B.
+            let (x, hit) = [(0.0, HIT_A), (10.0, HIT_B)][i % 2];
+            scene.tlas[0] = Some(TlasInstance::from_blas_transformed(blas, translation(x)));
+            ctx.queue.submit([scene.encode_tlas_build(&ctx)]);
+            ctx.device.poll(PollType::wait_indefinitely()).unwrap();
+            assert_eq!(scene.trace(&ctx), hit, "{step}, BLAS {i}");
+        }
+    };
+    check(&blases, "built");
+
+    for blas in &blases {
+        blas.prepare_compaction_async(|result| result.unwrap());
+    }
+    ctx.device.poll(PollType::wait_indefinitely()).unwrap();
+    let compacted: Vec<_> = blases
+        .iter()
+        .map(|blas| ctx.queue.compact_blas(blas))
+        .collect();
+    ctx.queue.submit([]);
+    ctx.device.poll(PollType::wait_indefinitely()).unwrap();
+    check(&compacted, "compacted");
 }
 
 #[apply(gpu_test!)]

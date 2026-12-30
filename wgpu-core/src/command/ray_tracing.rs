@@ -764,13 +764,25 @@ impl CommandBufferMutable {
         read_blas_s: &[Arc<Vec<Arc<Blas>>>],
     ) {
         profiling::scope!("CommandEncoder::[submission]::set_acceleration_structure_dependencies");
-        let built = self.as_actions.iter().flat_map(|action| match action {
-            AsAction::Build(build) => build.blas_s_built.as_slice(),
+        let builds = self.as_actions.iter().filter_map(|action| match action {
+            AsAction::Build(build) => Some(build),
             // `read_blas_s` has these. Any tlas traced against must also be bound.
-            AsAction::BindTlas(_) | AsAction::TraceTlas(..) => &[],
+            AsAction::BindTlas(_) | AsAction::TraceTlas(..) => None,
+        });
+        // A tlas build reads the blases of its instances, which may have been built or compacted
+        // in an earlier submission, and names them only in its instance buffer.
+        let built = builds.flat_map(|build| {
+            let instances = build
+                .tlas_s_built
+                .iter()
+                .flat_map(|tlas| &*tlas.dependencies);
+            build
+                .blas_s_built
+                .iter()
+                .map(|build| &build.blas)
+                .chain(instances)
         });
         let raw_dependencies = built
-            .map(|build| &build.blas)
             .chain(read_blas_s.iter().flat_map(|blas_s| blas_s.iter()))
             .flat_map(|blas| blas.raw(snatch_guard))
             .collect::<Vec<_>>();

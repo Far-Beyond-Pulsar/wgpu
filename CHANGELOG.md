@@ -87,6 +87,7 @@ Bottom level categories:
 #### Metal
 
 - An acceleration structure update without a source structure is now done in place, as `wgpu-hal` documents, instead of panicking.
+- A TLAS build now keeps the BLASes of its instances resident when they were built or compacted in an earlier submission. Rays could miss them all until the TLAS was built again.
 
 ## v31.0.1 (2026-12-04)
 
