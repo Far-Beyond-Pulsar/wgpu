@@ -79,6 +79,11 @@ Bottom level categories:
 
 - An acceleration structure update without a source structure is now done in place, as `wgpu-hal` documents, instead of reading from a null source.
 
+#### Vulkan
+
+- On Windows, a surface acquire whose fence wait times out now returns `CurrentSurfaceTexture::Timeout` and keeps the acquired image for the next acquire, instead of losing the device with "Unexpected error variant". By @mayocream in [#11000](https://github.com/gfx-rs/wgpu/pull/11000).
+- An image that never becomes ready loses the device after five such timeouts in a row, and releasing its swapchain waits for it for at most one second.
+
 #### Metal
 
 - An acceleration structure update without a source structure is now done in place, as `wgpu-hal` documents, instead of panicking.
