@@ -167,6 +167,18 @@ pub(super) fn compile_msl_library(
     source: &str,
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, Retained<NSError>> {
     let options = MTLCompileOptions::new();
+    // Trial: WGPU_EXACT_MATH=a,b turns fast math off for libraries whose entry point name holds one of them (`*`: all).
+    if let Ok(wanted) = std::env::var("WGPU_EXACT_MATH") {
+        let kernels: Vec<&str> = source
+            .lines()
+            .filter(|l| l.starts_with("kernel ") || l.starts_with("fragment ") || l.starts_with("vertex ") || l.starts_with("[[kernel]]"))
+            .collect();
+        if wanted.split(',').any(|w| w == "*" || (!w.is_empty() && kernels.iter().any(|k| k.contains(w)))) {
+            #[allow(deprecated)]
+            options.setFastMathEnabled(false);
+            eprintln!("EXACT {}", kernels.join(" | "));
+        }
+    }
     options.setLanguageVersion(msl_version);
 
     // https://developer.apple.com/documentation/metal/mtlcompileoptions/preserveinvariance
