@@ -8,10 +8,10 @@ use objc2_metal::{
     MTLAccelerationStructure, MTLAccelerationStructureCommandEncoder, MTLBlitCommandEncoder,
     MTLBlitPassDescriptor, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterDontSample,
-    MTLDevice, MTLLoadAction, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLResidencySet, MTLResidencySetDescriptor, MTLSamplerState, MTLScissorRect, MTLSize,
-    MTLStoreAction, MTLTexture, MTLVertexAmplificationViewMapping, MTLViewport,
-    MTLVisibilityResultMode,
+    MTLDevice, MTLFence, MTLLoadAction, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLResidencySet, MTLResidencySetDescriptor, MTLSamplerState,
+    MTLScissorRect, MTLSize, MTLStoreAction, MTLTexture, MTLVertexAmplificationViewMapping,
+    MTLViewport, MTLVisibilityResultMode,
 };
 
 use super::{
@@ -274,16 +274,23 @@ impl super::CommandEncoder {
                     && self.state.blit.is_none()
             );
             let cmd_buf = self.raw_cmd_buf.as_ref().unwrap();
-            autoreleasepool(|_| {
-                self.state.acceleration_structure_builder =
-                    cmd_buf.accelerationStructureCommandEncoder().to_owned();
-            });
+            let encoder =
+                autoreleasepool(|_| cmd_buf.accelerationStructureCommandEncoder().unwrap());
+            encoder.waitForFence(self.acceleration_structure_fence());
+            self.state.acceleration_structure_builder = Some(encoder);
         }
         self.state.acceleration_structure_builder.clone().unwrap()
     }
 
+    fn acceleration_structure_fence(&self) -> &ProtocolObject<dyn MTLFence> {
+        self.queue_shared
+            .acceleration_structure_fence
+            .get_or_init(|| self.shared.device.newFence().unwrap())
+    }
+
     pub(super) fn leave_acceleration_structure_builder(&mut self) {
         if let Some(encoder) = self.state.acceleration_structure_builder.take() {
+            encoder.updateFence(self.acceleration_structure_fence());
             encoder.endEncoding();
         }
     }
@@ -1981,6 +1988,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
         &mut self,
         _barriers: crate::AccelerationStructureBarrier,
     ) {
+        // The builds of one encoder may run at the same time.
+        self.leave_acceleration_structure_builder();
     }
 
     unsafe fn read_acceleration_structure_compact_size(

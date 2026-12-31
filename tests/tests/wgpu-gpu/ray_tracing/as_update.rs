@@ -29,6 +29,7 @@ pub fn all_tests(tests: &mut Vec<GpuTestInitializer>) {
         PREFER_UPDATE_WITHOUT_ALLOW_UPDATE,
         COMPACT_WHILE_SUBMITTING,
         SIZES,
+        TLAS_BUILT_WITH_LARGE_BLAS,
     ]);
 }
 
@@ -250,6 +251,7 @@ fn update_test_parameters() -> TestParameters {
         .test_features_limits()
         .limits(acceleration_structure_limits())
         .features(Features::EXPERIMENTAL_RAY_QUERY)
+        .disable_mtl_shader_validation()
 }
 
 #[apply(gpu_test!)]
@@ -588,4 +590,77 @@ fn sizes(ctx: TestingContext) {
     scene.tlas[0] = Some(TlasInstance::from_blas_transformed(&compacted, IDENTITY));
     ctx.queue.submit([scene.encode_tlas_build(&ctx)]);
     assert_eq!(scene.trace(&ctx), HIT_A);
+}
+
+#[apply(gpu_test!)]
+static TLAS_BUILT_WITH_LARGE_BLAS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(update_test_parameters())
+    .run_sync(tlas_built_with_large_blas);
+
+/// A TLAS build waits for a BLAS build that takes the GPU a while, in the same command and in an
+/// earlier command buffer of the same submission.
+fn tlas_built_with_large_blas(ctx: TestingContext) {
+    const TRIANGLES: u32 = 200_000;
+
+    // The ray from `A` hits only the last triangle.
+    let mut triangles: Vec<_> = (1..TRIANGLES)
+        .map(|i| triangle(100.0 + (i % 1000) as f32))
+        .collect();
+    triangles.push(triangle(0.0));
+
+    for same_command in [true, false] {
+        let mut scene = UpdateScene::new(
+            &ctx,
+            AccelerationStructureUpdateMode::Build,
+            AccelerationStructureUpdateMode::Build,
+        );
+        scene.vertices = ctx.device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("large vertices"),
+            contents: bytemuck::cast_slice(&triangles),
+            usage: BufferUsages::BLAS_INPUT,
+        });
+        scene.blas = ctx.device.create_blas(
+            &CreateBlasDescriptor {
+                label: Some("large BLAS"),
+                flags: AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: AccelerationStructureUpdateMode::Build,
+            },
+            BlasGeometrySizeDescriptors::Triangles {
+                descriptors: vec![size_descriptor(TRIANGLES * 3)],
+            },
+        );
+        scene.tlas[0] = Some(TlasInstance::from_blas_transformed(&scene.blas, IDENTITY));
+
+        if same_command {
+            ctx.queue.submit([scene.encode_build(&ctx, TRIANGLES * 3)]);
+        } else {
+            let size = size_descriptor(TRIANGLES * 3);
+            let mut encoder = ctx
+                .device
+                .create_command_encoder(&CommandEncoderDescriptor::default());
+            encoder.build_acceleration_structures(
+                [&BlasBuildEntry {
+                    blas: &scene.blas,
+                    geometry: BlasGeometries::TriangleGeometries(vec![BlasTriangleGeometry {
+                        size: &size,
+                        vertex_buffer: &scene.vertices,
+                        first_vertex: 0,
+                        vertex_stride: mem::size_of::<[f32; 3]>() as BufferAddress,
+                        index_buffer: None,
+                        first_index: None,
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    }]),
+                }],
+                [],
+            );
+            ctx.queue
+                .submit([encoder.finish(), scene.encode_tlas_build(&ctx)]);
+        }
+        assert_eq!(
+            scene.trace(&ctx),
+            HIT_A,
+            "in the same command: {same_command}"
+        );
+    }
 }

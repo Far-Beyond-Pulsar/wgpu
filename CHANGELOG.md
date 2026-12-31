@@ -86,6 +86,7 @@ Bottom level categories:
 
 #### Metal
 
+- On Metal, a TLAS build now waits for the BLAS builds before it. Until now it could read an unfinished BLAS, and every ray missed until the TLAS was built again.
 - An acceleration structure update without a source structure is now done in place, as `wgpu-hal` documents, instead of panicking.
 
 ## v31.0.1 (2026-12-04)
