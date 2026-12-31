@@ -168,8 +168,9 @@ pub(super) fn compile_msl_library(
 ) -> Result<Retained<ProtocolObject<dyn MTLLibrary>>, Retained<NSError>> {
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(msl_version);
-    #[allow(deprecated)]
-    options.setFastMathEnabled(false);
+    if available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0) {
+        options.setMathMode(objc2_metal::MTLMathMode::Relaxed);
+    }
 
     // https://developer.apple.com/documentation/metal/mtlcompileoptions/preserveinvariance
     if available!(macos = 11.0, ios = 13.0, tvos = 14.0, visionos = 1.0) {
