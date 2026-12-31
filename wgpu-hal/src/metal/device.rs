@@ -171,7 +171,7 @@ pub(super) fn compile_msl_library(
     if let Ok(wanted) = std::env::var("WGPU_EXACT_MATH") {
         let kernels: Vec<&str> = source
             .lines()
-            .filter(|l| l.starts_with("kernel ") || l.starts_with("fragment ") || l.starts_with("vertex ") || l.starts_with("[[kernel]]"))
+            .filter(|l| l.contains("kernel void ") || l.starts_with("fragment ") || l.starts_with("vertex "))
             .collect();
         if wanted.split(',').any(|w| w == "*" || (!w.is_empty() && kernels.iter().any(|k| k.contains(w)))) {
             #[allow(deprecated)]
