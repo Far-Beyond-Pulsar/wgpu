@@ -56,6 +56,11 @@ pub struct ShaderRuntimeChecks {
     /// (`INT_MIN / -1`). The caller **MUST** ensure that all divisors are non-zero
     /// and that no signed overflow occurs.
     pub int_div_checks: bool,
+    /// Compile the shader without fast floating point math. Only the Metal backend
+    /// uses it, which compiles with fast math otherwise. This is not a safety check,
+    /// so [`ShaderRuntimeChecks::all`] leaves it off.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub exact_math: bool,
 }
 
 impl ShaderRuntimeChecks {
@@ -82,6 +87,7 @@ impl ShaderRuntimeChecks {
             task_shader_dispatch_tracking: all_checks,
             mesh_shader_primitive_indices_clamp: all_checks,
             int_div_checks: all_checks,
+            exact_math: false,
         }
     }
 }
